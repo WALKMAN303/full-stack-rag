@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Workspace</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="https://unpkg.com/feather-icons"></script>
+    <style>
+        /* Global feather icon defaults — applied before feather.replace() */
+        [data-feather] {
+            display: inline-block;
+            vertical-align: middle;
+        }
+    </style>
+</head>
+
+<body>
+    <!-- ── AUTH OVERLAY ── -->
+    <div id="auth-overlay" class="auth-overlay glass-panel"
+        style="display:none; position:fixed; inset:0; z-index:9999; justify-content:center; align-items:center; background:rgba(15,23,42,0.95);">
+        <div class="auth-box glass-panel"
+            style="padding:40px; border-radius:16px; width:350px; display:flex; flex-direction:column; gap:16px; align-items:center;">
+            <div class="ai-brand-pill" style="margin-bottom:10px;">RAG Chat Bot</div>
+            <h2 id="auth-title" style="margin:0; font-weight:300;">Login</h2>
+            <input type="email" id="auth-email" placeholder="Email"
+                style="width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.3); color:white; padding:12px; font-size:15px; font-family:inherit; outline:none;"
+                autocomplete="off">
+            <input type="password" id="auth-password" placeholder="Password"
+                style="width:100%; border-radius:8px; border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.3); color:white; padding:12px; font-size:15px; font-family:inherit; outline:none;">
+            <button id="auth-submit-btn"
+                style="width:100%; padding:12px; border-radius:8px; border:none; background:rgba(168,85,247,0.2); color:#e879f9; font-weight:500; font-size:15px; cursor:pointer; font-family:inherit; transition:0.2s;">Login</button>
+            <div id="auth-error" style="color:#f87171; font-size:13px; text-align:center; min-height:16px;"></div>
+            <p style="margin:0; font-size:13px; color:rgba(255,255,255,0.5);">
+                <span id="auth-switch-text">Need an account?</span>
+                <a href="#" id="auth-switch-link" style="color:#a855f7; text-decoration:none;">Sign up</a>
+            </p>
+        </div>
+    </div>
+
+    <div class="app-container" id="main-app" style="display:none;">
+        <div class="orb-container">
+            <div class="orb"></div>
+        </div>
+
+        <!-- ── SIDEBAR ── -->
+        <aside class="sidebar glass-panel">
+            <div class="sidebar-header">
+                <div class="ai-brand-pill">AI</div>
+                <div class="status"><span class="dot"></span> Online</div>
+            </div>
+            <div style="padding: 0 16px 16px 16px;" id="user-info-panel">
+                <div
+                    style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1);">
+                    <span id="current-user-email"
+                        style="font-size: 13px; color: white; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px;">alice@example.com</span>
+                    <button id="logout-btn" title="Logout"
+                        style="background: none; border: none; color: #f87171; cursor: pointer; padding: 2px;"><i
+                            data-feather="log-out" style="width: 14px; height: 14px;"></i></button>
+                </div>
+            </div>
+            <nav class="sidebar-nav">
+                <button class="nav-btn active" data-target="chat-view">
+                    <i data-feather="message-square"></i> Chat
+                </button>
+                <button class="nav-btn" data-target="history-view">
+                    <i data-feather="clock"></i> Memory
+                </button>
+                <button class="nav-btn" data-target="tokens-view">
+                    <i data-feather="activity"></i> Tokens
+                </button>
+                <button class="nav-btn" data-target="sources-view">
+                    <i data-feather="file"></i> Sources
+                </button>
+            </nav>
+            <div class="threads-section">
+                <div class="threads-header">
+                    <span>Threads</span>
+                    <button id="new-thread-btn" title="New thread"><i data-feather="plus"></i></button>
+                </div>
+                <div id="thread-list" class="thread-list"></div>
+            </div>
+        </aside>
+
+        <!-- ── MAIN ── -->
+        <main class="main-content">
+
+            <!-- VIEW 1: Chat -->
+            <div id="chat-view" class="view active">
+                <div class="chat-header glass-panel">
+                    <span id="active-thread-title">Thread</span>
+                    <!-- Mode Toggle -->
+                    <div class="mode-toggle">
+                        <button class="mode-btn active" id="mode-standard" data-mode="standard">
+                            <i data-feather="zap"></i> Standard
+                        </button>
+                        <button class="mode-btn" id="mode-agent" data-mode="agent">
+                            <i data-feather="cpu"></i> Agent
+                        </button>
+                    </div>
+                </div>
+                <div class="chat-messages" id="chat-messages"></div>
+                <div class="glass-input-area">
+                    <div class="chat-input-area">
+                        <input type="text" id="chat-input" placeholder="Type your message..." autocomplete="off">
+                        <button id="send-btn" class="send-btn"><i data-feather="send"></i></button>
+                    </div>
+                    <div class="mode-indicator" id="mode-indicator">
+                        <i data-feather="zap"></i> Standard mode
+                    </div>
+                </div>
+            </div>
+
+            <!-- VIEW 2: Memory -->
+            <div id="history-view" class="view pane-view">
+                <div class="pane-header glass-panel">
+                    <h2>Conversation Memory</h2>
+                    <p>Last 5 turns of the active thread stored in context.</p>
+                </div>
+                <div class="pane-content" id="history-content">
+                    <div class="empty-state">No history yet.</div>
+                </div>
+            </div>
+
+            <!-- VIEW 3: Tokens -->
+            <div id="tokens-view" class="view pane-view">
+                <div class="pane-header glass-panel">
+                    <h2>Session Token Usage</h2>
+                    <p>Aggregated across all threads this session.</p>
+                </div>
+                <div class="pane-content">
+                    <div class="stats-grid">
+                        <div class="stat-card glass-panel">
+                            <h3>Total Queries</h3>
+                            <div class="stat-value" id="stat-queries">0</div>
+                        </div>
+                        <div class="stat-card glass-panel">
+                            <h3>Prompt Tokens</h3>
+                            <div class="stat-value text-purple" id="stat-prompt">0</div>
+                        </div>
+                        <div class="stat-card glass-panel">
+                            <h3>Completion Tokens</h3>
+                            <div class="stat-value text-pink" id="stat-completion">0</div>
+                        </div>
+                        <div class="stat-card glass-panel" style="grid-column:span 2;">
+                            <h3>Total Tokens</h3>
+                            <div class="stat-value text-lime" id="stat-total">0</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- VIEW 4: Sources -->
+            <div id="sources-view" class="view pane-view">
+                <div class="pane-header glass-panel">
+                    <h2>Manage Sources</h2>
+                    <p>Upload or remove documents from the knowledge base.</p>
+                </div>
+                <div class="pane-content">
+                    <div class="upload-section glass-panel">
+                        <h3>Upload New Source</h3>
+                        <p class="subtitle">Supported: .txt, .pdf — Max 10MB</p>
+                        <div class="upload-controls">
+                            <input type="file" id="source-upload" class="file-input" accept=".txt,.pdf" />
+                            <button id="upload-btn" class="action-btn text-lime">
+                                <i data-feather="upload"></i> Upload
+                            </button>
+                        </div>
+                        <div id="upload-status" style="margin-top:8px;font-size:14px;"></div>
+                    </div>
+                    <div class="sources-list-section glass-panel">
+                        <h3>Current Sources</h3>
+                        <div id="sources-list" class="sources-list">
+                            <div class="loading-text">Loading...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+    </div>
+    <script src="/static/app.js?v=2"></script>
+    <script>feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });</script>
+</body>
+
+</html>

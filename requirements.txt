@@ -1,0 +1,33 @@
+# Core RAG stack
+langchain>=0.2.0
+langchain-community>=0.2.0
+langchain-ollama>=0.1.0
+langchain-text-splitters>=0.2.0
+langchain-chroma>=0.1.0
+
+# PDF support
+pypdf>=4.0.0
+
+# Token tracking (fast BPE, great Llama 3 proxy)
+tiktoken>=0.7.0
+
+# Exact Llama 3.2 tokenizer (optional — set use_exact_tokenizer=True in TokenTracker)
+# transformers>=4.40.0
+# torch>=2.1.0
+
+# Environment variables
+python-dotenv>=1.0.0
+
+# MySQL persistence
+mysql-connector-python>=8.3.0
+
+# Web server (FastAPI frontend)
+fastapi>=0.100.0
+uvicorn>=0.23.0
+python-multipart>=0.0.6
+
+# Authentication & Password Security
+PyJWT>=2.8.0
+passlib[bcrypt]>=1.7.4
+bcrypt>=4.0.0
+pydantic[email]
