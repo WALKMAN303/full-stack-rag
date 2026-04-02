@@ -4,7 +4,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
-from typing import Optional
+from typing import Optional, List
 import os
 import json
 import shutil
@@ -80,39 +80,64 @@ def verify_password(password: str, hashed: str) -> bool:
     hashed_bytes = hashed.encode("utf-8")
     return bcrypt.checkpw(pw_bytes, hashed_bytes)
 
-def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+    """
+    Decode JWT and return the full user record (id, email, role, parent_id, can_upload).
+    Raises 401 on invalid/expired token or if user no longer exists.
+    """
     try:
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("sub")
-        if user_id is None:
+        email = payload.get("sub")
+        if email is None:
             raise HTTPException(status_code=401, detail="Invalid token payload")
-        return str(user_id)
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    if not rag or not rag.db:
+        raise HTTPException(status_code=500, detail="Database not ready")
+
+    user = rag.db.rbac.get_user_by_email(email)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+def require_parent(user: dict = Depends(get_current_user)) -> dict:
+    """Dependency that rejects non-parent users."""
+    if user["role"] != "parent":
+        raise HTTPException(status_code=403, detail="Parent account required.")
+    return user
 
 @app.post("/api/auth/signup")
 def signup(body: AuthRequest):
     print(f">>> SIGNUP called: {body.email}")
-    if not rag or not rag.db:
+    if not rag or not rag.db or not rag.db.rbac:
         raise HTTPException(status_code=500, detail="Database not ready")
     hashed_pw = hash_password(body.password)
-    user_id = rag.db.create_user(body.email, hashed_pw)
+    # Public signup always creates a parent account
+    user_id = rag.db.rbac.create_parent_user(body.email, hashed_pw)
     if not user_id:
         raise HTTPException(status_code=400, detail="User already exists or DB error")
-    return {"message": "User created successfully"}
+    return {"message": "Parent account created successfully"}
 
 @app.post("/api/auth/login")
 def login(body: AuthRequest):
     print(f">>> LOGIN called: {body.email}")
-    if not rag or not rag.db:
+    if not rag or not rag.db or not rag.db.rbac:
         raise HTTPException(status_code=500, detail="Database not ready")
-    user = rag.db.get_user_by_email(body.email)
+    user = rag.db.rbac.get_user_by_email(body.email)
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    
+
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)
     token = jwt.encode({"sub": str(user["email"]), "exp": expires}, SECRET_KEY, algorithm=ALGORITHM)
-    return {"access_token": token, "token_type": "bearer", "user_id": user["email"]}
+    return {
+        "access_token": token,
+        "token_type":   "bearer",
+        "user_id":      user["email"],
+        "role":         user["role"],
+        "can_upload":   bool(user.get("can_upload", False)),
+    }
 
 class CreateThreadRequest(BaseModel):
     title: Optional[str] = None
@@ -123,57 +148,64 @@ class RenameThreadRequest(BaseModel):
 # ── Thread endpoints ───────────────────────────────────────────────────────────
 
 @app.get("/api/threads")
-def list_threads(user_id: str = Depends(get_current_user)):
-    return {"threads": threads.list_threads(user_id)}
+def list_threads(user: dict = Depends(get_current_user)):
+    return {"threads": threads.list_threads(user["email"])}
 
 @app.post("/api/threads")
-def create_thread(body: CreateThreadRequest, user_id: str = Depends(get_current_user)):
-    thread = threads.create_thread(user_id=user_id, title=body.title)
+def create_thread(body: CreateThreadRequest, user: dict = Depends(get_current_user)):
+    thread = threads.create_thread(user_id=user["email"], title=body.title)
     return thread.to_dict()
 
 @app.delete("/api/threads/{thread_id}")
-def delete_thread(thread_id: str, user_id: str = Depends(get_current_user)):
-    if len(threads.list_threads(user_id)) <= 1:
+def delete_thread(thread_id: str, user: dict = Depends(get_current_user)):
+    uid = user["email"]
+    if len(threads.list_threads(uid)) <= 1:
         raise HTTPException(status_code=400, detail="Cannot delete the last thread.")
-    if not threads.delete_thread(user_id, thread_id):
+    if not threads.delete_thread(uid, thread_id):
         raise HTTPException(status_code=404, detail="Thread not found.")
     return {"message": "Thread deleted."}
 
 @app.patch("/api/threads/{thread_id}")
-def rename_thread(thread_id: str, body: RenameThreadRequest, user_id: str = Depends(get_current_user)):
+def rename_thread(thread_id: str, body: RenameThreadRequest, user: dict = Depends(get_current_user)):
+    uid = user["email"]
     if not body.title.strip():
         raise HTTPException(status_code=400, detail="Title cannot be empty.")
-    if not threads.rename_thread(user_id, thread_id, body.title.strip()):
+    if not threads.rename_thread(uid, thread_id, body.title.strip()):
         raise HTTPException(status_code=404, detail="Thread not found.")
     return {"message": "Thread renamed."}
 
 @app.get("/api/threads/{thread_id}/messages")
-def get_thread_messages(thread_id: str, user_id: str = Depends(get_current_user)):
-    thread = threads.get_thread(user_id, thread_id)
+def get_thread_messages(thread_id: str, user: dict = Depends(get_current_user)):
+    uid = user["email"]
+    thread = threads.get_thread(uid, thread_id)
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
-    return {"messages": threads.get_messages(user_id, thread_id)}
+    return {"messages": threads.get_messages(uid, thread_id)}
 
 # ── Standard chat endpoint ─────────────────────────────────────────────────────
 
 @app.post("/api/chat")
-def chat_endpoint(request: QueryRequest, user_id: str = Depends(get_current_user)):
+def chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_user)):
     if rag is None:
         raise HTTPException(status_code=500, detail="RAG system not initialized.")
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    thread = threads.get_thread(user_id, request.thread_id)
+    uid    = user["email"]
+    thread = threads.get_thread(uid, request.thread_id)
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
 
     question = request.question.strip()
 
+    # Build RBAC-aware ChromaDB filter
+    chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
+
     try:
         original_memory = rag.memory
         rag.memory      = thread.memory
 
-        result = rag.query(question, user_id=user_id, verbose=False)
+        result = rag.query(question, user_id=uid, verbose=False, chroma_filter=chroma_filter)
 
         rag.memory = original_memory
 
@@ -211,21 +243,23 @@ def chat_endpoint(request: QueryRequest, user_id: str = Depends(get_current_user
 # ── Agent chat endpoint ────────────────────────────────────────────────────────
 
 @app.post("/api/chat/agent")
-def agent_chat_endpoint(request: QueryRequest, user_id: str = Depends(get_current_user)):
+def agent_chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_user)):
     if agent_runner is None:
         raise HTTPException(status_code=500, detail="Agent pipeline not initialized.")
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    thread = threads.get_thread(user_id, request.thread_id)
+    uid    = user["email"]
+    thread = threads.get_thread(uid, request.thread_id)
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
 
-    question = request.question.strip()
+    question      = request.question.strip()
+    chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
 
     try:
-        # Run two-agent pipeline with this thread's memory
-        result = agent_runner.run(question=question, user_id=user_id, memory=thread.memory)
+        result = agent_runner.run(question=question, user_id=uid, memory=thread.memory,
+                                  chroma_filter=chroma_filter)
 
         u      = result["token_usage"]
         record = rag.tracker.record(
@@ -244,7 +278,6 @@ def agent_chat_endpoint(request: QueryRequest, user_id: str = Depends(get_curren
             sources           = result["sources"],
         )
 
-        # Store in thread message log
         thread.add_message("user", question)
         thread.add_message(
             "assistant",
@@ -253,7 +286,6 @@ def agent_chat_endpoint(request: QueryRequest, user_id: str = Depends(get_curren
             token_usage      = u,
             elapsed_sec      = result["elapsed_sec"],
         )
-        # Store agent_trail in last message for display on reload
         if thread.messages:
             thread.messages[-1].agent_trail = result.get("agent_trail")
 
@@ -268,30 +300,32 @@ def agent_chat_endpoint(request: QueryRequest, user_id: str = Depends(get_curren
 # ── Streaming chat endpoints ───────────────────────────────────────────────────
 
 @app.post("/api/chat/stream")
-def chat_stream_endpoint(request: QueryRequest, user_id: str = Depends(get_current_user)):
+def chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_current_user)):
     """Standard RAG with token-by-token streaming (NDJSON)."""
     if rag is None:
         raise HTTPException(status_code=500, detail="RAG system not initialized.")
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    thread = threads.get_thread(user_id, request.thread_id)
+    uid    = user["email"]
+    thread = threads.get_thread(uid, request.thread_id)
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
 
-    question = request.question.strip()
+    question      = request.question.strip()
+    chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
 
     def generate():
         try:
             full_answer = ""
             meta = None
-            for line in rag.query_stream(question, user_id=user_id, memory=thread.memory):
+            for line in rag.query_stream(question, user_id=uid, memory=thread.memory,
+                                         chroma_filter=chroma_filter):
                 data = json.loads(line)
                 if data["type"] == "metadata":
                     meta = data
                 else:
                     yield line
-            # Last: yield metadata with thread_id + save to DB
             if meta:
                 u = meta["token_usage"]
                 record = rag.tracker.record(
@@ -325,23 +359,26 @@ def chat_stream_endpoint(request: QueryRequest, user_id: str = Depends(get_curre
 
 
 @app.post("/api/chat/agent/stream")
-def agent_chat_stream_endpoint(request: QueryRequest, user_id: str = Depends(get_current_user)):
+def agent_chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_current_user)):
     """Two-agent RAG with token-by-token streaming (NDJSON)."""
     if agent_runner is None:
         raise HTTPException(status_code=500, detail="Agent pipeline not initialized.")
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    thread = threads.get_thread(user_id, request.thread_id)
+    uid    = user["email"]
+    thread = threads.get_thread(uid, request.thread_id)
     if not thread:
         raise HTTPException(status_code=404, detail="Thread not found.")
 
-    question = request.question.strip()
+    question      = request.question.strip()
+    chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
 
     def generate():
         try:
             meta = None
-            for line in agent_runner.run_stream(question, user_id=user_id, memory=thread.memory):
+            for line in agent_runner.run_stream(question, user_id=uid, memory=thread.memory,
+                                                chroma_filter=chroma_filter):
                 data = json.loads(line)
                 if data["type"] == "metadata":
                     meta = data
@@ -383,32 +420,34 @@ def agent_chat_stream_endpoint(request: QueryRequest, user_id: str = Depends(get
 # ── History / memory ───────────────────────────────────────────────────────────
 
 @app.get("/api/history")
-def get_history(thread_id: Optional[str] = None, user_id: str = Depends(get_current_user)):
+def get_history(thread_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    uid = user["email"]
     if rag is None:
         return {"history": []}
     if thread_id:
-        memory = threads.get_memory(user_id, thread_id)
+        memory = threads.get_memory(uid, thread_id)
         if not memory:
             return {"history": []}
         return {"history": [
             {"question": t.question, "answer": t.answer}
             for t in memory._history
         ]}
-    all_t = threads.list_threads(user_id)
+    all_t = threads.list_threads(uid)
     if not all_t:
         return {"history": []}
-    memory = threads.get_memory(user_id, all_t[0]["id"])
+    memory = threads.get_memory(uid, all_t[0]["id"])
     return {"history": [
         {"question": t.question, "answer": t.answer}
         for t in (memory._history if memory else [])
     ]}
 
 @app.delete("/api/history")
-def clear_history(thread_id: Optional[str] = None, user_id: str = Depends(get_current_user)):
+def clear_history(thread_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+    uid = user["email"]
     if rag is None:
         return {"message": "RAG not initialized"}
     if thread_id:
-        memory = threads.get_memory(user_id, thread_id)
+        memory = threads.get_memory(uid, thread_id)
         if memory:
             memory.clear()
     return {"message": "Conversation memory cleared."}
@@ -431,8 +470,9 @@ def get_tokens():
 # ── Sources ─────────────────────────────────────────────────────────────────────
 
 @app.get("/api/sources")
-def get_sources(user_id: str = Depends(get_current_user)):
-    docs_dir = os.path.join(".", "documents", user_id)
+def get_sources(user: dict = Depends(get_current_user)):
+    uid      = user["email"]
+    docs_dir = os.path.join(".", "documents", uid)
     if not os.path.exists(docs_dir):
         return {"sources": []}
     files = [
@@ -444,9 +484,18 @@ def get_sources(user_id: str = Depends(get_current_user)):
     return {"sources": files}
 
 @app.post("/api/sources")
-async def upload_source(file: UploadFile = File(...), user_id: str = Depends(get_current_user)):
+async def upload_source(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
     if rag is None:
         raise HTTPException(status_code=500, detail="RAG system not initialized.")
+
+    # ── RBAC upload guard ──────────────────────────────────────────────────────
+    if rag.db and rag.db.rbac and not rag.db.rbac.can_upload(user):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to upload documents. "
+                   "Ask your parent account to enable uploads for your account.",
+        )
+
     if not file.filename.lower().endswith((".txt", ".pdf")):
         raise HTTPException(status_code=400, detail="Only .txt and .pdf files are supported.")
     file.file.seek(0, 2)
@@ -454,14 +503,15 @@ async def upload_source(file: UploadFile = File(...), user_id: str = Depends(get
     file.file.seek(0)
     if file_size > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large. Max 10MB.")
-    docs_dir = os.path.join(".", "documents", user_id)
+
+    uid      = user["email"]
+    docs_dir = os.path.join(".", "documents", uid)
     os.makedirs(docs_dir, exist_ok=True)
     file_path = os.path.join(docs_dir, file.filename)
     try:
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        rag.add_document(file_path, user_id=user_id)
-        # Refresh Agent 1's vectorstore reference
+        rag.add_document(file_path, user_id=uid)
         agent_runner.agent1.vectorstore = rag.vectorstore
         return {"filename": file.filename, "message": "Uploaded and ingested successfully."}
     except Exception as e:
@@ -470,13 +520,13 @@ async def upload_source(file: UploadFile = File(...), user_id: str = Depends(get
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.delete("/api/sources/{filename}")
-def delete_source(filename: str, user_id: str = Depends(get_current_user)):
+def delete_source(filename: str, user: dict = Depends(get_current_user)):
     if rag is None:
         raise HTTPException(status_code=500, detail="RAG system not initialized.")
     if ".." in filename or "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename.")
     try:
-        rag.remove_document(filename, user_id=user_id)
+        rag.remove_document(filename, user_id=user["email"])
         if agent_runner is not None:
             agent_runner.agent1.vectorstore = rag.vectorstore
         return {"message": f"Deleted {filename} successfully."}
@@ -485,11 +535,150 @@ def delete_source(filename: str, user_id: str = Depends(get_current_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+# ══════════════════════════════════════════════════════════════════════════════
+# PARENT DASHBOARD — RBAC management endpoints
+# All routes require an authenticated parent account.
+# ══════════════════════════════════════════════════════════════════════════════
+
+class CreateChildRequest(BaseModel):
+    email:      EmailStr
+    password:   str
+    can_upload: bool = False
+
+class DocumentRef(BaseModel):
+    ref:  str                    # filename / doc_id / tag string
+    type: str = "document_id"   # "document_id" | "tag"
+
+class UpdateChildPermissionsRequest(BaseModel):
+    can_upload:     Optional[bool]           = None
+    document_refs:  Optional[List[DocumentRef]] = None   # replaces ALL permissions when provided
+
+
+@app.post("/api/parent/children", status_code=201)
+def create_child(body: CreateChildRequest, parent: dict = Depends(require_parent)):
+    """Parent creates a new child account under themselves."""
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+    hashed_pw = hash_password(body.password)
+    child_id  = rag.db.rbac.create_child_user(
+        parent_id  = parent["id"],
+        email      = body.email,
+        password_hash = hashed_pw,
+        can_upload = body.can_upload,
+    )
+    if not child_id:
+        raise HTTPException(status_code=400, detail="Email already taken or DB error.")
+    return {"child_id": child_id, "email": body.email, "can_upload": body.can_upload}
+
+
+@app.get("/api/parent/children")
+def list_children(parent: dict = Depends(require_parent)):
+    """List all child accounts owned by this parent."""
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+    children = rag.db.rbac.list_children(parent["id"])
+    # Attach permission summary to each child
+    result = []
+    for child in children:
+        perms = rag.db.rbac.get_permissions(child["id"])
+        result.append({**child, "permissions": perms})
+    return {"children": result}
+
+
+@app.get("/api/parent/children/{child_id}/permissions")
+def get_child_permissions(child_id: int, parent: dict = Depends(require_parent)):
+    """Fetch all permissions for a specific child."""
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+    try:
+        rag.db.rbac._assert_is_parent_of(parent["id"], child_id)
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return rag.db.rbac.get_permissions(child_id)
+
+
+@app.patch("/api/parent/children/{child_id}/permissions")
+def update_child_permissions(
+    child_id: int,
+    body: UpdateChildPermissionsRequest,
+    parent: dict = Depends(require_parent),
+):
+    """
+    Update a child's permissions. Two independent operations can happen in one call:
+
+    1. Toggle can_upload by providing `can_upload: true/false`
+    2. Replace the full list of accessible documents by providing `document_refs`
+
+    Example body:
+    {
+        "can_upload": true,
+        "document_refs": [
+            {"ref": "report_2024.pdf", "type": "document_id"},
+            {"ref": "finance",         "type": "tag"}
+        ]
+    }
+    """
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+
+    try:
+        if body.can_upload is not None:
+            rag.db.rbac.set_can_upload(parent["id"], child_id, body.can_upload)
+
+        if body.document_refs is not None:
+            refs = [{"ref": r.ref, "type": r.type} for r in body.document_refs]
+            rag.db.rbac.set_accessible_documents(parent["id"], child_id, refs)
+
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+    return {"message": "Permissions updated.", "permissions": rag.db.rbac.get_permissions(child_id)}
+
+
+@app.post("/api/parent/children/{child_id}/permissions/grant")
+def grant_document(
+    child_id: int,
+    body: DocumentRef,
+    parent: dict = Depends(require_parent),
+):
+    """Grant access to a single document or tag without touching other permissions."""
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+    try:
+        rag.db.rbac.grant_document_access(parent["id"], child_id, body.ref, body.type)
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return {"message": f"Granted '{body.ref}' to child {child_id}."}
+
+
+@app.delete("/api/parent/children/{child_id}/permissions/{document_ref:path}")
+def revoke_document(
+    child_id: int,
+    document_ref: str,
+    parent: dict = Depends(require_parent),
+):
+    """Revoke a single document/tag permission from a child."""
+    if not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready")
+    try:
+        rag.db.rbac.revoke_document_access(parent["id"], child_id, document_ref)
+    except ValueError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    return {"message": f"Revoked '{document_ref}' from child {child_id}."}
+
+
 # ── Static + index ─────────────────────────────────────────────────────────────
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(static_dir, exist_ok=True)
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+@app.get("/dashboard")
+def serve_dashboard():
+    dashboard_path = os.path.join(static_dir, "dashboard.html")
+    if not os.path.exists(dashboard_path):
+        raise HTTPException(status_code=404, detail="dashboard.html not found.")
+    return FileResponse(dashboard_path)
 
 @app.get("/")
 def serve_index():

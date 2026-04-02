@@ -35,11 +35,16 @@ function hideAuth() {
     document.getElementById('main-app').style.display = 'flex';
     document.getElementById('auth-overlay').style.display = 'none';
     document.getElementById('current-user-email').textContent = localStorage.getItem('rag_email') || '';
+    // Show dashboard link for parent accounts
+    const role = localStorage.getItem('rag_role') || 'parent';
+    const dashBtn = document.getElementById('dashboard-nav-btn');
+    if (dashBtn) dashBtn.style.display = role === 'parent' ? 'flex' : 'none';
 }
 
 document.getElementById('logout-btn')?.addEventListener('click', () => {
     localStorage.removeItem('rag_jwt');
     localStorage.removeItem('rag_email');
+    localStorage.removeItem('rag_role');
     showAuth();
 });
 
@@ -60,7 +65,7 @@ document.getElementById('auth-submit-btn')?.addEventListener('click', async () =
     const pass = document.getElementById('auth-password').value;
     const errDiv = document.getElementById('auth-error');
     if (!email || !pass) { errDiv.textContent = 'Please fill all fields.'; return; }
-    
+
     try {
         const url = isLoginMode ? '/api/auth/login' : '/api/auth/signup';
         const res = await fetch(url, {
@@ -69,14 +74,26 @@ document.getElementById('auth-submit-btn')?.addEventListener('click', async () =
             body: JSON.stringify({ email: email, password: pass })
         });
         const data = await res.json();
-        
+
         if (res.ok) {
             if (isLoginMode) {
                 localStorage.setItem('rag_jwt', data.access_token);
                 localStorage.setItem('rag_email', data.user_id);
+                localStorage.setItem('rag_role', data.role || 'parent');
                 hideAuth();
                 loadThreads();
                 fetchTokens();
+                // Show dashboard button only for parent accounts
+                if ((data.role || 'parent') === 'parent') {
+                    document.getElementById('dashboard-nav-btn').style.display = 'flex';
+                } else {
+                    document.getElementById('dashboard-nav-btn').style.display = 'none';
+                    // Hide upload for children with no upload permission
+                    if (!data.can_upload) {
+                        document.getElementById('sources-view') &&
+                            document.querySelectorAll('.upload-section').forEach(el => el.style.display = 'none');
+                    }
+                }
             } else {
                 errDiv.style.color = 'var(--brand-lime)';
                 errDiv.textContent = 'Account created! Please login.';
@@ -87,7 +104,7 @@ document.getElementById('auth-submit-btn')?.addEventListener('click', async () =
             errDiv.style.color = '#f87171';
             errDiv.textContent = data.detail || 'Authentication failed.';
         }
-    } catch(e) {
+    } catch (e) {
         errDiv.textContent = 'Network error during auth.';
     }
 });
@@ -130,7 +147,7 @@ document.querySelectorAll('.mode-btn').forEach(btn => {
 // ── Thread management ─────────────────────────────────────────
 async function loadThreads() {
     try {
-        
+
         const res = await fetch('/api/threads', { headers: getAuthHeaders() });
         const data = await res.json();
         renderThreadList(data.threads);
@@ -185,7 +202,7 @@ async function loadThreadMessages(threadId) {
     const container = document.getElementById('chat-messages');
     container.innerHTML = '';
     try {
-        
+
         const res = await fetch(`/api/threads/${threadId}/messages`, { headers: getAuthHeaders() });
         const data = await res.json();
         if (!data.messages || data.messages.length === 0) {
@@ -209,7 +226,7 @@ async function loadThreadMessages(threadId) {
 
 document.getElementById('new-thread-btn').addEventListener('click', async () => {
     try {
-        
+
         const res = await fetch('/api/threads', {
             method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify({})
@@ -223,7 +240,7 @@ document.getElementById('new-thread-btn').addEventListener('click', async () => 
 async function deleteThread(threadId, title) {
     if (!confirm(`Delete "${title}"?`)) return;
     try {
-        
+
         const res = await fetch(`/api/threads/${threadId}`, { method: 'DELETE', headers: getAuthHeaders() });
         if (!res.ok) { const d = await res.json(); alert(d.detail || 'Cannot delete.'); return; }
         if (activeThreadId === threadId) activeThreadId = null;
@@ -235,7 +252,7 @@ async function renameThread(threadId, currentTitle) {
     const newTitle = prompt('Rename thread:', currentTitle);
     if (!newTitle || !newTitle.trim()) return;
     try {
-        
+
         await fetch(`/api/threads/${threadId}`, {
             method: 'PATCH', headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify({ title: newTitle.trim() })
@@ -528,7 +545,7 @@ async function fetchHistory() {
         return;
     }
     try {
-        
+
         const res = await fetch(`/api/history?thread_id=${activeThreadId}`, { headers: getAuthHeaders() });
         const data = await res.json();
         if (res.ok && data.history && data.history.length > 0) {
@@ -551,7 +568,7 @@ async function fetchSources() {
     const listDiv = document.getElementById('sources-list');
     listDiv.innerHTML = '<div class="loading-text">Loading...</div>';
     try {
-        
+
         const res = await fetch('/api/sources', { headers: getAuthHeaders() });
         const data = await res.json();
         if (res.ok && data.sources) {
@@ -576,7 +593,7 @@ async function fetchSources() {
 async function deleteSource(filename) {
     if (!confirm(`Delete "${filename}"?`)) return;
     try {
-        
+
         const res = await fetch(`/api/sources/${encodeURIComponent(filename)}`, { method: 'DELETE', headers: getAuthHeaders() });
         const data = await res.json();
         res.ok ? fetchSources() : alert(data.detail || 'Failed to delete.');
@@ -599,7 +616,7 @@ document.getElementById('upload-btn')?.addEventListener('click', async () => {
     const formData = new FormData();
     formData.append('file', file);
     try {
-        
+
         const res = await fetch('/api/sources', { method: 'POST', body: formData, headers: getAuthHeaders() });
         const data = await res.json();
         if (res.ok) {
@@ -615,4 +632,4 @@ document.getElementById('upload-btn')?.addEventListener('click', async () => {
 });
 
 // ── Init ──────────────────────────────────────────────────────
-if(getToken()) { hideAuth(); loadThreads(); } else { showAuth(); }
+if (getToken()) { hideAuth(); loadThreads(); } else { showAuth(); }

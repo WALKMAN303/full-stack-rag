@@ -169,22 +169,41 @@ class RAGPipeline:
             )
             print(f"Vector store saved to {CHROMA_DIR}")
 
-    def add_document(self, file_path: str, user_id: str):
+    def add_document(self, file_path: str, user_id: str,
+                     doc_id: str = None, tags: list = None):
+        """
+        Ingest a document into ChromaDB with RBAC metadata.
+
+        Chunk metadata:
+          user_id   – uploader's email  (legacy parent filter)
+          owner_id  – same as user_id   (RBAC child $and filter)
+          doc_id    – stable document id (defaults to filename)
+          tag       – first tag string, if provided
+        """
         path = Path(file_path)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
 
         loader = PyPDFLoader(file_path) if path.suffix == ".pdf" else TextLoader(file_path)
         docs = loader.load()
+
+        effective_doc_id = doc_id or path.name
+        effective_tag    = (tags or [None])[0]
+
         for d in docs:
-            d.metadata["user_id"] = user_id
+            d.metadata["user_id"]  = user_id
+            d.metadata["owner_id"] = user_id
+            d.metadata["doc_id"]   = effective_doc_id
+            if effective_tag:
+                d.metadata["tag"] = effective_tag
 
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP
         )
         chunks = splitter.split_documents(docs)
         self.vectorstore.add_documents(chunks)
-        print(f"Added {len(chunks)} chunks from {path.name} for {user_id}")
+        print(f"Added {len(chunks)} chunks from {path.name} for {user_id} "
+              f"[doc_id={effective_doc_id}]")
 
     def remove_document(self, filename: str, user_id: str):
         path = Path(DOCS_DIR) / user_id / filename
@@ -212,12 +231,15 @@ class RAGPipeline:
 
     # ── Retrieval ──────────────────────────────────────────────────────────────
 
-    def _retrieve(self, query: str, user_id: str):
+    def _retrieve(self, query: str, user_id: str, chroma_filter: dict = None):
         if self.vectorstore is None:
             return []
 
+        # Use caller-supplied RBAC filter when provided; fall back to simple user_id filter
+        effective_filter = chroma_filter if chroma_filter is not None else {"user_id": user_id}
+
         results = self.vectorstore.similarity_search_with_relevance_scores(
-            query, k=TOP_K, score_threshold=SCORE_THRESH, filter={"user_id": user_id}
+            query, k=TOP_K, score_threshold=SCORE_THRESH, filter=effective_filter
         )
         print(f"Retrieved {len(results)} chunk(s) for {user_id} — "
               f"scores: {[round(s, 3) for _, s in results]}")
@@ -240,11 +262,12 @@ class RAGPipeline:
 
     # ── Inference ──────────────────────────────────────────────────────────────
 
-    def query(self, question: str, user_id: str, verbose: bool = True) -> dict:
+    def query(self, question: str, user_id: str, verbose: bool = True,
+              chroma_filter: dict = None) -> dict:
         t0 = time.time()
 
         # 1. Retrieve
-        retrieved = self._retrieve(question, user_id=user_id)
+        retrieved = self._retrieve(question, user_id=user_id, chroma_filter=chroma_filter)
 
         # 2. No chunks → refuse
         if not retrieved:
@@ -321,7 +344,8 @@ class RAGPipeline:
 
     # ── Streaming query ────────────────────────────────────────────────────────
 
-    def query_stream(self, question: str, user_id: str, memory=None):
+    def query_stream(self, question: str, user_id: str, memory=None,
+                     chroma_filter: dict = None):
         """
         Generator that yields JSON-lines for streaming responses.
         Each line is a dict serialised to JSON + newline.
@@ -338,7 +362,7 @@ class RAGPipeline:
         # Use the passed-in memory (thread-aware) or fall back to self.memory
         mem = memory if memory is not None else self.memory
 
-        retrieved = self._retrieve(question, user_id=user_id)
+        retrieved = self._retrieve(question, user_id=user_id, chroma_filter=chroma_filter)
 
         if not retrieved:
             answer = "I cannot answer this question based on the provided documents."

@@ -11,6 +11,14 @@ Tables created automatically on first run:
 from __future__ import annotations
 import datetime
 
+# RBAC — imported lazily to avoid circular issues if rbac_manager imports db_manager
+_rbac_manager_module = None
+def _get_rbac_cls():
+    global _rbac_manager_module
+    if _rbac_manager_module is None:
+        import rbac_manager as _rbac_manager_module
+    return _rbac_manager_module.RBACManager
+
 try:
     import mysql.connector
     from mysql.connector import Error as MySQLError
@@ -80,6 +88,7 @@ class DBManager:
     ):
         self._conn      = None
         self._available = False
+        self.rbac       = None   # RBACManager — set after successful connect
 
         if not _MYSQL_AVAILABLE:
             print("Warning: mysql-connector-python not installed — DB logging disabled.")
@@ -111,6 +120,8 @@ class DBManager:
             )
             self._ensure_tables()
             self._available = True
+            # ── RBAC ──────────────────────────────────────────────────────────
+            self.rbac = _get_rbac_cls()(self._conn)
             print(f"MySQL connected -> {database}@{host}:{port}")
 
         except MySQLError as e:
@@ -129,32 +140,27 @@ class DBManager:
     # ── Authentication ────────────────────────────────────────────────────────
 
     def create_user(self, email: str, password_hash: str) -> int | None:
-        """Insert a new user. Returns user_id or None if failed/duplicate."""
+        """
+        Insert a new PARENT user.
+        Delegates to RBACManager so the role column is set correctly.
+        Returns user_id or None if failed/duplicate.
+        """
         if not self._available:
             return None
         try:
-            cur = self._conn.cursor()
-            cur.execute(
-                "INSERT INTO rag_users (email, password_hash, created_at) VALUES (%s, %s, %s)",
-                (email, password_hash, datetime.datetime.now())
-            )
-            user_id = cur.lastrowid
-            cur.close()
-            return user_id
-        except MySQLError:
+            return self.rbac.create_parent_user(email, password_hash)
+        except Exception as e:
+            print(f"DBManager create_user error: {e}")
             return None
 
     def get_user_by_email(self, email: str) -> dict | None:
-        """Fetch user record by email."""
+        """Fetch user record by email (includes role, parent_id, can_upload)."""
         if not self._available:
             return None
         try:
-            cur = self._conn.cursor(dictionary=True)
-            cur.execute("SELECT id, email, password_hash FROM rag_users WHERE email = %s", (email,))
-            row = cur.fetchone()
-            cur.close()
-            return row
-        except MySQLError:
+            return self.rbac.get_user_by_email(email)
+        except Exception as e:
+            print(f"DBManager get_user_by_email error: {e}")
             return None
 
     # ── Session lifecycle ─────────────────────────────────────────────────────

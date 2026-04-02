@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Parent Dashboard — RAG</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+    <script src="https://unpkg.com/feather-icons"></script>
+    <style>
+        /* ── Layout ── */
+        body {
+            overflow: auto;
+        }
+
+        .dashboard-wrapper {
+            min-height: 100vh;
+            padding: 32px;
+            position: relative;
+            z-index: 1;
+        }
+
+        /* ── Top bar ── */
+        .topbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 32px;
+        }
+
+        .topbar-left {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .topbar-right {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .user-badge {
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            padding: 6px 14px;
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+
+        .back-btn,
+        .logout-btn-top {
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            padding: 8px 16px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 13px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            transition: var(--transition);
+            text-decoration: none;
+        }
+
+        .back-btn:hover {
+            background: var(--glass-bg-hover);
+        }
+
+        .logout-btn-top {
+            color: #f87171;
+        }
+
+        .logout-btn-top:hover {
+            background: rgba(248, 113, 113, 0.1);
+        }
+
+        /* ── Section title ── */
+        .section-title {
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 16px;
+        }
+
+        /* ── Cards grid ── */
+        .cards-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 24px;
+            margin-bottom: 24px;
+        }
+
+        @media (max-width: 900px) {
+            .cards-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .card {
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 16px;
+            padding: 24px;
+        }
+
+        .card-title {
+            font-size: 15px;
+            font-weight: 500;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--text-primary);
+        }
+
+        .card-title i {
+            color: var(--brand-purple);
+        }
+
+        /* ── Form elements ── */
+        .field-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 16px;
+        }
+
+        .field-label {
+            font-size: 12px;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        input[type="email"],
+        input[type="password"],
+        input[type="text"] {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            padding: 10px 14px;
+            color: white;
+            font-family: inherit;
+            font-size: 14px;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        input:focus {
+            border-color: var(--brand-purple);
+        }
+
+        .toggle-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 16px;
+        }
+
+        .toggle-label {
+            font-size: 14px;
+            color: var(--text-secondary);
+        }
+
+        /* Toggle switch */
+        .toggle-switch {
+            position: relative;
+            width: 40px;
+            height: 22px;
+        }
+
+        .toggle-switch input {
+            display: none;
+        }
+
+        .toggle-slider {
+            position: absolute;
+            inset: 0;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 22px;
+            cursor: pointer;
+            transition: 0.3s;
+        }
+
+        .toggle-slider:before {
+            content: '';
+            position: absolute;
+            width: 16px;
+            height: 16px;
+            left: 3px;
+            top: 3px;
+            background: white;
+            border-radius: 50%;
+            transition: 0.3s;
+        }
+
+        .toggle-switch input:checked+.toggle-slider {
+            background: var(--brand-purple);
+        }
+
+        .toggle-switch input:checked+.toggle-slider:before {
+            transform: translateX(18px);
+        }
+
+        /* ── Buttons ── */
+        .btn {
+            border: none;
+            border-radius: 8px;
+            padding: 10px 20px;
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: var(--transition);
+        }
+
+        .btn-primary {
+            background: rgba(192, 132, 252, 0.15);
+            color: var(--brand-purple);
+            border: 1px solid rgba(192, 132, 252, 0.3);
+        }
+
+        .btn-primary:hover {
+            background: rgba(192, 132, 252, 0.25);
+        }
+
+        .btn-lime {
+            background: rgba(204, 255, 0, 0.1);
+            color: var(--brand-lime);
+            border: 1px solid rgba(204, 255, 0, 0.2);
+        }
+
+        .btn-lime:hover {
+            background: rgba(204, 255, 0, 0.2);
+        }
+
+        .btn-danger {
+            background: rgba(248, 113, 113, 0.1);
+            color: #f87171;
+            border: 1px solid rgba(248, 113, 113, 0.2);
+            padding: 5px 10px;
+            font-size: 12px;
+        }
+
+        .btn-danger:hover {
+            background: rgba(248, 113, 113, 0.2);
+        }
+
+        .btn-sm {
+            padding: 6px 12px;
+            font-size: 12px;
+        }
+
+        /* ── Children table ── */
+        .children-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        .children-table th {
+            text-align: left;
+            padding: 10px 12px;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            color: var(--text-secondary);
+            border-bottom: 1px solid var(--glass-border);
+        }
+
+        .children-table td {
+            padding: 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+            vertical-align: middle;
+        }
+
+        .children-table tr:last-child td {
+            border-bottom: none;
+        }
+
+        .children-table tr:hover td {
+            background: rgba(255, 255, 255, 0.02);
+        }
+
+        .role-badge {
+            background: rgba(192, 132, 252, 0.15);
+            color: var(--brand-purple);
+            border: 1px solid rgba(192, 132, 252, 0.2);
+            border-radius: 20px;
+            padding: 2px 10px;
+            font-size: 11px;
+        }
+
+        .upload-badge-yes {
+            background: rgba(204, 255, 0, 0.1);
+            color: var(--brand-lime);
+            border: 1px solid rgba(204, 255, 0, 0.2);
+            border-radius: 20px;
+            padding: 2px 10px;
+            font-size: 11px;
+        }
+
+        .upload-badge-no {
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            border: 1px solid var(--glass-border);
+            border-radius: 20px;
+            padding: 2px 10px;
+            font-size: 11px;
+        }
+
+        /* ── Permissions panel ── */
+        .permissions-panel {
+            display: none;
+            margin-top: 24px;
+        }
+
+        .permissions-panel.open {
+            display: block;
+        }
+
+        .perm-panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+        }
+
+        .perm-panel-title {
+            font-size: 15px;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .perm-panel-title span {
+            color: var(--brand-purple);
+            font-size: 13px;
+        }
+
+        .perm-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            min-height: 36px;
+            padding: 10px;
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            margin-bottom: 12px;
+        }
+
+        .perm-tag {
+            background: rgba(192, 132, 252, 0.12);
+            border: 1px solid rgba(192, 132, 252, 0.25);
+            color: var(--brand-purple);
+            border-radius: 20px;
+            padding: 3px 10px;
+            font-size: 12px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .perm-tag.tag-type {
+            background: rgba(244, 114, 182, 0.12);
+            border-color: rgba(244, 114, 182, 0.25);
+            color: var(--brand-pink);
+        }
+
+        .perm-tag button {
+            background: none;
+            border: none;
+            color: inherit;
+            cursor: pointer;
+            padding: 0;
+            font-size: 14px;
+            line-height: 1;
+            opacity: 0.6;
+        }
+
+        .perm-tag button:hover {
+            opacity: 1;
+        }
+
+        .empty-perms {
+            color: var(--text-secondary);
+            font-size: 13px;
+            padding: 4px 0;
+        }
+
+        .add-perm-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .add-perm-row input {
+            flex: 1;
+        }
+
+        .ref-type-select {
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--glass-border);
+            border-radius: 8px;
+            padding: 10px 12px;
+            color: white;
+            font-family: inherit;
+            font-size: 13px;
+            outline: none;
+            cursor: pointer;
+        }
+
+        /* ── Status messages ── */
+        .status-msg {
+            font-size: 13px;
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-top: 10px;
+            display: none;
+        }
+
+        .status-msg.success {
+            background: rgba(204, 255, 0, 0.08);
+            color: var(--brand-lime);
+            border: 1px solid rgba(204, 255, 0, 0.15);
+            display: block;
+        }
+
+        .status-msg.error {
+            background: rgba(248, 113, 113, 0.08);
+            color: #f87171;
+            border: 1px solid rgba(248, 113, 113, 0.15);
+            display: block;
+        }
+
+        /* ── Empty / loading states ── */
+        .empty-state {
+            text-align: center;
+            color: var(--text-secondary);
+            padding: 32px;
+            font-size: 14px;
+        }
+
+        .loading-row td {
+            text-align: center;
+            color: var(--text-secondary);
+            padding: 24px;
+        }
+
+        /* ── Access-denied overlay ── */
+        #access-denied {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.97);
+            z-index: 9999;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        #access-denied h2 {
+            color: #f87171;
+            font-weight: 400;
+        }
+
+        #access-denied p {
+            color: var(--text-secondary);
+            font-size: 14px;
+        }
+    </style>
+</head>
+
+<body>
+    <!-- Access denied for child users -->
+    <div id="access-denied">
+        <div class="ai-brand-pill">RAG Chat Bot</div>
+        <h2>Access Denied</h2>
+        <p>This dashboard is only available to Parent accounts.</p>
+        <a href="/" class="back-btn"><i data-feather="arrow-left"></i> Back to Chat</a>
+    </div>
+
+    <div class="app-container">
+        <div class="orb-container">
+            <div class="orb"></div>
+        </div>
+
+        <div class="dashboard-wrapper" id="dashboard-content" style="display:none; width:100%;">
+
+            <!-- Top Bar -->
+            <div class="topbar">
+                <div class="topbar-left">
+                    <div class="ai-brand-pill">RAG Chat Bot</div>
+                    <div style="font-size:20px; font-weight:300; color:var(--text-secondary);">
+                        Parent Dashboard
+                    </div>
+                </div>
+                <div class="topbar-right">
+                    <div class="user-badge"><i data-feather="user" style="width:12px;height:12px;"></i> <span
+                            id="topbar-email"></span></div>
+                    <a href="/" class="back-btn"><i data-feather="arrow-left"></i> Back to Chat</a>
+                    <button class="logout-btn-top" id="logout-btn"><i data-feather="log-out"></i> Logout</button>
+                </div>
+            </div>
+
+            <!-- Top Cards -->
+            <div class="cards-grid">
+
+                <!-- Create Child -->
+                <div class="card">
+                    <div class="card-title"><i data-feather="user-plus"></i> Create Child Account</div>
+
+                    <div class="field-group">
+                        <div class="field-label">Email</div>
+                        <input type="email" id="child-email" placeholder="child@example.com">
+                    </div>
+
+                    <div class="field-group">
+                        <div class="field-label">Password</div>
+                        <input type="password" id="child-password" placeholder="Set a password">
+                    </div>
+
+                    <div class="toggle-row">
+                        <span class="toggle-label">Allow document uploads</span>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="child-can-upload">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+
+                    <button class="btn btn-lime" id="create-child-btn" style="width:100%;">
+                        <i data-feather="plus-circle"></i> Create Child Account
+                    </button>
+                    <div class="status-msg" id="create-status"></div>
+                </div>
+
+                <!-- Stats -->
+                <div class="card" style="display:flex; flex-direction:column; justify-content:center; gap:20px;">
+                    <div class="card-title"><i data-feather="bar-chart-2"></i> Overview</div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+                        <div
+                            style="background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:10px; padding:16px; text-align:center;">
+                            <div style="font-size:28px; font-weight:600; color:var(--brand-purple);" id="stat-children">
+                                —</div>
+                            <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">Child Accounts
+                            </div>
+                        </div>
+                        <div
+                            style="background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:10px; padding:16px; text-align:center;">
+                            <div style="font-size:28px; font-weight:600; color:var(--brand-lime);" id="stat-uploads">—
+                            </div>
+                            <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">Can Upload</div>
+                        </div>
+                    </div>
+                    <div
+                        style="background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:10px; padding:14px;">
+                        <div style="font-size:12px; color:var(--text-secondary); margin-bottom:4px;">Logged in as</div>
+                        <div style="font-size:14px; color:white;" id="overview-email">—</div>
+                        <div style="margin-top:6px;"><span class="role-badge">parent</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Children Table -->
+            <div class="card" style="margin-bottom:24px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:20px;">
+                    <div class="card-title" style="margin-bottom:0;"><i data-feather="users"></i> Child Accounts</div>
+                    <button class="btn btn-sm btn-primary" id="refresh-btn">
+                        <i data-feather="refresh-cw"></i> Refresh
+                    </button>
+                </div>
+
+                <table class="children-table">
+                    <thead>
+                        <tr>
+                            <th>Email</th>
+                            <th>Role</th>
+                            <th>Can Upload</th>
+                            <th>Documents</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="children-tbody">
+                        <tr class="loading-row">
+                            <td colspan="5">Loading...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Permissions Panel (shown when a child row is selected) -->
+            <div class="card permissions-panel" id="permissions-panel">
+                <div class="perm-panel-header">
+                    <div class="perm-panel-title">
+                        <i data-feather="shield" style="color:var(--brand-purple);"></i>
+                        Manage Permissions for
+                        <span id="perm-child-email">—</span>
+                    </div>
+                    <button class="btn btn-sm" id="close-perm-panel"
+                        style="background:var(--glass-bg); border:1px solid var(--glass-border); color:var(--text-secondary);">
+                        <i data-feather="x"></i> Close
+                    </button>
+                </div>
+
+                <!-- Can Upload toggle in panel -->
+                <div class="toggle-row" style="margin-bottom:20px;">
+                    <span class="toggle-label">Allow document uploads</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="perm-can-upload">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+
+                <!-- Document IDs -->
+                <div class="section-title" style="margin-top:4px;">Accessible Documents (by filename / doc ID)</div>
+                <div class="perm-tags" id="perm-doc-tags">
+                    <span class="empty-perms">No documents granted yet.</span>
+                </div>
+
+                <!-- Tags -->
+                <div class="section-title">Accessible Tags</div>
+                <div class="perm-tags" id="perm-tag-tags">
+                    <span class="empty-perms">No tags granted yet.</span>
+                </div>
+
+                <!-- Add new permission -->
+                <div class="section-title" style="margin-top:20px;">Grant New Access</div>
+                <div class="add-perm-row">
+                    <input type="text" id="new-perm-ref" placeholder="e.g. report.pdf or finance">
+                    <select class="ref-type-select" id="new-perm-type">
+                        <option value="document_id">Document ID</option>
+                        <option value="tag">Tag</option>
+                    </select>
+                    <button class="btn btn-lime" id="grant-perm-btn">
+                        <i data-feather="plus"></i> Grant
+                    </button>
+                </div>
+                <div class="status-msg" id="perm-status"></div>
+            </div>
+
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/feather-icons"></script>
+    <script>
+        // ── Helpers ──────────────────────────────────────────────────────────
+
+        const getToken = () => localStorage.getItem('rag_jwt');
+        const getEmail = () => localStorage.getItem('rag_email');
+        const getRole = () => localStorage.getItem('rag_role');
+
+        const authHeaders = () => ({
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + getToken()
+        });
+
+        function showMsg(id, text, type = 'success') {
+            const el = document.getElementById(id);
+            el.textContent = text;
+            el.className = 'status-msg ' + type;
+            setTimeout(() => { el.className = 'status-msg'; }, 4000);
+        }
+
+        // ── Auth guard ───────────────────────────────────────────────────────
+
+        function init() {
+            const token = getToken();
+            const role = getRole();
+
+            if (!token) {
+                window.location.href = '/';
+                return;
+            }
+
+            if (role !== 'parent') {
+                document.getElementById('access-denied').style.display = 'flex';
+                return;
+            }
+
+            document.getElementById('dashboard-content').style.display = 'block';
+            document.getElementById('topbar-email').textContent = getEmail() || '';
+            document.getElementById('overview-email').textContent = getEmail() || '';
+
+            loadChildren();
+        }
+
+        // ── Logout ───────────────────────────────────────────────────────────
+
+        document.getElementById('logout-btn').addEventListener('click', () => {
+            localStorage.removeItem('rag_jwt');
+            localStorage.removeItem('rag_email');
+            localStorage.removeItem('rag_role');
+            window.location.href = '/';
+        });
+
+        // ── Load children ────────────────────────────────────────────────────
+
+        let childrenData = [];
+
+        async function loadChildren() {
+            const tbody = document.getElementById('children-tbody');
+            tbody.innerHTML = '<tr class="loading-row"><td colspan="5">Loading...</td></tr>';
+
+            try {
+                const res = await fetch('/api/parent/children', { headers: authHeaders() });
+                const data = await res.json();
+
+                if (!res.ok) {
+                    tbody.innerHTML = `<tr class="loading-row"><td colspan="5">${data.detail || 'Failed to load.'}</td></tr>`;
+                    return;
+                }
+
+                childrenData = data.children || [];
+                renderChildren();
+                updateStats();
+
+            } catch (e) {
+                tbody.innerHTML = '<tr class="loading-row"><td colspan="5">Network error.</td></tr>';
+            }
+        }
+
+        function renderChildren() {
+            const tbody = document.getElementById('children-tbody');
+
+            if (!childrenData.length) {
+                tbody.innerHTML = '<tr class="loading-row"><td colspan="5">No child accounts yet.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = childrenData.map(child => {
+                const perms = child.permissions || {};
+                const docCount = (perms.document_ids || []).length + (perms.tags || []).length;
+                const uploadBadge = child.can_upload
+                    ? '<span class="upload-badge-yes">Yes</span>'
+                    : '<span class="upload-badge-no">No</span>';
+
+                return `
+                <tr>
+                    <td style="color:white;">${child.email}</td>
+                    <td><span class="role-badge">child</span></td>
+                    <td>${uploadBadge}</td>
+                    <td style="color:var(--text-secondary);">${docCount} permission${docCount !== 1 ? 's' : ''}</td>
+                    <td>
+                        <button class="btn btn-sm btn-primary" onclick="openPermPanel(${child.id}, '${child.email}')">
+                            <i data-feather="settings"></i> Manage
+                        </button>
+                    </td>
+                </tr>`;
+            }).join('');
+
+            feather.replace({ 'stroke-width': 1.5 });
+        }
+
+        function updateStats() {
+            document.getElementById('stat-children').textContent = childrenData.length;
+            const canUpload = childrenData.filter(c => c.can_upload).length;
+            document.getElementById('stat-uploads').textContent = canUpload;
+        }
+
+        document.getElementById('refresh-btn').addEventListener('click', loadChildren);
+
+        // ── Create child ─────────────────────────────────────────────────────
+
+        document.getElementById('create-child-btn').addEventListener('click', async () => {
+            const email = document.getElementById('child-email').value.trim();
+            const password = document.getElementById('child-password').value;
+            const canUpload = document.getElementById('child-can-upload').checked;
+
+            if (!email || !password) {
+                showMsg('create-status', 'Please fill in email and password.', 'error');
+                return;
+            }
+
+            try {
+                const res = await fetch('/api/parent/children', {
+                    method: 'POST',
+                    headers: authHeaders(),
+                    body: JSON.stringify({ email, password, can_upload: canUpload })
+                });
+                const data = await res.json();
+
+                if (res.ok) {
+                    showMsg('create-status', `Child account "${email}" created!`, 'success');
+                    document.getElementById('child-email').value = '';
+                    document.getElementById('child-password').value = '';
+                    document.getElementById('child-can-upload').checked = false;
+                    loadChildren();
+                } else {
+                    showMsg('create-status', data.detail || 'Failed to create account.', 'error');
+                }
+            } catch (e) {
+                showMsg('create-status', 'Network error.', 'error');
+            }
+        });
+
+        // ── Permissions panel ─────────────────────────────────────────────────
+
+        let activeChildId = null;
+        let activeChildPerms = null;
+
+        async function openPermPanel(childId, email) {
+            activeChildId = childId;
+
+            document.getElementById('perm-child-email').textContent = email;
+            document.getElementById('permissions-panel').classList.add('open');
+            document.getElementById('perm-status').className = 'status-msg';
+
+            // scroll into view
+            document.getElementById('permissions-panel').scrollIntoView({ behavior: 'smooth' });
+
+            await refreshPermPanel(childId);
+        }
+
+        async function refreshPermPanel(childId) {
+            try {
+                const res = await fetch(`/api/parent/children/${childId}/permissions`, {
+                    headers: authHeaders()
+                });
+                const data = await res.json();
+                activeChildPerms = data;
+                renderPermTags(data);
+
+                document.getElementById('perm-can-upload').checked = !!data.can_upload;
+
+            } catch (e) {
+                showMsg('perm-status', 'Failed to load permissions.', 'error');
+            }
+        }
+
+        function renderPermTags(perms) {
+            const docContainer = document.getElementById('perm-doc-tags');
+            const tagContainer = document.getElementById('perm-tag-tags');
+
+            // Document IDs
+            if (!perms.document_ids || !perms.document_ids.length) {
+                docContainer.innerHTML = '<span class="empty-perms">No documents granted yet.</span>';
+            } else {
+                docContainer.innerHTML = perms.document_ids.map(ref => `
+                    <span class="perm-tag">
+                        <i data-feather="file-text" style="width:11px;height:11px;"></i>
+                        ${ref}
+                        <button onclick="revokeAccess('${ref}')" title="Revoke">×</button>
+                    </span>`).join('');
+            }
+
+            // Tags
+            if (!perms.tags || !perms.tags.length) {
+                tagContainer.innerHTML = '<span class="empty-perms">No tags granted yet.</span>';
+            } else {
+                tagContainer.innerHTML = perms.tags.map(tag => `
+                    <span class="perm-tag tag-type">
+                        <i data-feather="tag" style="width:11px;height:11px;"></i>
+                        ${tag}
+                        <button onclick="revokeAccess('${tag}')" title="Revoke">×</button>
+                    </span>`).join('');
+            }
+
+            feather.replace({ 'stroke-width': 1.5 });
+        }
+
+        document.getElementById('close-perm-panel').addEventListener('click', () => {
+            document.getElementById('permissions-panel').classList.remove('open');
+            activeChildId = null;
+        });
+
+        // Toggle can_upload live
+        document.getElementById('perm-can-upload').addEventListener('change', async function () {
+            if (!activeChildId) return;
+            try {
+                const res = await fetch(`/api/parent/children/${activeChildId}/permissions`, {
+                    method: 'PATCH',
+                    headers: authHeaders(),
+                    body: JSON.stringify({ can_upload: this.checked })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    showMsg('perm-status', `Upload permission ${this.checked ? 'enabled' : 'disabled'}.`, 'success');
+                    loadChildren();
+                } else {
+                    showMsg('perm-status', data.detail || 'Failed.', 'error');
+                }
+            } catch (e) {
+                showMsg('perm-status', 'Network error.', 'error');
+            }
+        });
+
+        // Grant permission
+        document.getElementById('grant-perm-btn').addEventListener('click', async () => {
+            if (!activeChildId) return;
+            const ref = document.getElementById('new-perm-ref').value.trim();
+            const type = document.getElementById('new-perm-type').value;
+
+            if (!ref) {
+                showMsg('perm-status', 'Please enter a document name or tag.', 'error');
+                return;
+            }
+
+            try {
+                const res = await fetch(`/api/parent/children/${activeChildId}/permissions/grant`, {
+                    method: 'POST',
+                    headers: authHeaders(),
+                    body: JSON.stringify({ ref, type })
+                });
+                const data = await res.json();
+
+                if (res.ok) {
+                    showMsg('perm-status', `Access granted for "${ref}".`, 'success');
+                    document.getElementById('new-perm-ref').value = '';
+                    await refreshPermPanel(activeChildId);
+                    loadChildren();
+                } else {
+                    showMsg('perm-status', data.detail || 'Failed to grant.', 'error');
+                }
+            } catch (e) {
+                showMsg('perm-status', 'Network error.', 'error');
+            }
+        });
+
+        // Revoke permission
+        async function revokeAccess(ref) {
+            if (!activeChildId) return;
+            if (!confirm(`Revoke access to "${ref}"?`)) return;
+
+            try {
+                const res = await fetch(`/api/parent/children/${activeChildId}/permissions/${encodeURIComponent(ref)}`, {
+                    method: 'DELETE',
+                    headers: authHeaders()
+                });
+                const data = await res.json();
+
+                if (res.ok) {
+                    showMsg('perm-status', `Access revoked for "${ref}".`, 'success');
+                    await refreshPermPanel(activeChildId);
+                    loadChildren();
+                } else {
+                    showMsg('perm-status', data.detail || 'Failed to revoke.', 'error');
+                }
+            } catch (e) {
+                showMsg('perm-status', 'Network error.', 'error');
+            }
+        }
+
+        // ── Boot ─────────────────────────────────────────────────────────────
+        init();
+        feather.replace({ 'stroke-width': 1.5 });
+    </script>
+</body>
+
+</html>
