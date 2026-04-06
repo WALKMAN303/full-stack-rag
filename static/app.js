@@ -41,10 +41,36 @@ function hideAuth() {
     if (dashBtn) dashBtn.style.display = role === 'parent' ? 'flex' : 'none';
 }
 
+function resetUIState() {
+    // Reset all in-memory session state so every login starts completely clean
+    activeThreadId = null;
+
+    // Clear chat messages panel
+    const chatMessages = document.getElementById('chat-messages');
+    if (chatMessages) chatMessages.innerHTML = '';
+
+    // Clear thread list sidebar
+    const threadList = document.getElementById('thread-list');
+    if (threadList) threadList.innerHTML = '';
+
+    // Clear active thread title
+    const threadTitle = document.getElementById('active-thread-title');
+    if (threadTitle) threadTitle.textContent = '';
+
+    // Clear history view
+    const historyContent = document.getElementById('history-content');
+    if (historyContent) historyContent.innerHTML = '';
+
+    // Clear sources list
+    const sourcesList = document.getElementById('sources-list');
+    if (sourcesList) sourcesList.innerHTML = '';
+}
+
 document.getElementById('logout-btn')?.addEventListener('click', () => {
     localStorage.removeItem('rag_jwt');
     localStorage.removeItem('rag_email');
     localStorage.removeItem('rag_role');
+    resetUIState();
     showAuth();
 });
 
@@ -80,6 +106,7 @@ document.getElementById('auth-submit-btn')?.addEventListener('click', async () =
                 localStorage.setItem('rag_jwt', data.access_token);
                 localStorage.setItem('rag_email', data.user_id);
                 localStorage.setItem('rag_role', data.role || 'parent');
+                resetUIState();   // wipe any previous user's UI state before loading the new one
                 hideAuth();
                 loadThreads();
                 fetchTokens();
@@ -121,6 +148,7 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
         if (target === 'tokens-view') fetchTokens();
         if (target === 'history-view') fetchHistory();
         if (target === 'sources-view') fetchSources();
+        if (target === 'chat-view' && activeThreadId) loadThreadMessages(activeThreadId);
     });
 });
 
@@ -622,6 +650,12 @@ document.getElementById('upload-btn')?.addEventListener('click', async () => {
         if (res.ok) {
             statusDiv.innerHTML = `<span style="color:var(--brand-lime)">Uploaded ${escapeHtml(data.filename)}!</span>`;
             fileInput.value = '';
+            // Navigate to sources view so the updated list is immediately visible
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            const sourcesNavBtn = document.querySelector('[data-target="sources-view"]');
+            if (sourcesNavBtn) sourcesNavBtn.classList.add('active');
+            document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+            document.getElementById('sources-view').classList.add('active');
             fetchSources();
         } else {
             statusDiv.innerHTML = `<span style="color:var(--brand-pink)">Error: ${escapeHtml(data.detail || 'Upload failed')}</span>`;

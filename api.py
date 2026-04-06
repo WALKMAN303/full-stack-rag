@@ -486,29 +486,37 @@ def get_sources(user: dict = Depends(get_current_user)):
         ]
         return {"sources": files}
 
-    # Child path — return the document_ids (filenames) the parent has granted access to.
-    # We also verify those files actually exist in the parent's folder so the list is accurate.
+    # Child path — combine:
+    #   1. Files the child uploaded themselves (in their own folder)
+    #   2. Files the parent has explicitly granted access to (from parent's folder)
     if not rag or not rag.db or not rag.db.rbac:
         return {"sources": []}
 
+    sources_list = []
+
+    # 1. Child's own uploaded files
+    child_docs_dir = os.path.join(".", "documents", uid)
+    if os.path.exists(child_docs_dir):
+        for f in os.listdir(child_docs_dir):
+            if (os.path.isfile(os.path.join(child_docs_dir, f))
+                    and not f.startswith(".")
+                    and f.lower().endswith((".txt", ".pdf"))):
+                sources_list.append(f)
+
+    # 2. Parent-granted documents (verified to exist in parent's folder)
     perms = rag.db.rbac.get_permissions(user["id"])
     allocated = perms.get("document_ids", [])
 
-    if not allocated:
-        return {"sources": []}
+    if allocated:
+        parent_row = rag.db.rbac.get_user(user["parent_id"])
+        if parent_row:
+            parent_docs_dir = os.path.join(".", "documents", parent_row["email"])
+            for filename in allocated:
+                if (os.path.isfile(os.path.join(parent_docs_dir, filename))
+                        and filename not in sources_list):
+                    sources_list.append(filename)
 
-    # Resolve which of the granted filenames actually exist in the parent's documents folder
-    parent_row = rag.db.rbac.get_user(user["parent_id"])
-    if not parent_row:
-        return {"sources": []}
-
-    parent_docs_dir = os.path.join(".", "documents", parent_row["email"])
-    existing = []
-    for filename in allocated:
-        if os.path.isfile(os.path.join(parent_docs_dir, filename)):
-            existing.append(filename)
-
-    return {"sources": existing}
+    return {"sources": sources_list}
 
 @app.post("/api/sources")
 async def upload_source(file: UploadFile = File(...), user: dict = Depends(get_current_user)):

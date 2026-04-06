@@ -332,20 +332,37 @@ class RBACManager:
         for tag in perms["tags"]:
             conditions.append({"tag": {"$eq": tag}})
 
-        if not conditions:
-            # No permissions at all → return a sentinel that matches nothing
-            return {"user_id": {"$eq": "__NO_ACCESS__"}}
-
         # All accessible documents must also belong to the parent.
         # owner_id is stored as the parent's EMAIL string (set in rag_pipeline.add_document),
         # NOT their integer ID — so we must look up the parent's email here.
         parent_row = self.get_user(user["parent_id"])
         parent_email = parent_row["email"] if parent_row else ""
-        parent_condition = {"owner_id": {"$eq": parent_email}}
 
-        if len(conditions) == 1:
-            doc_condition = conditions[0]
+        # Child may also have uploaded their own documents (can_upload=True).
+        # Those chunks have owner_id == child's own email, so include them too.
+        child_email = user["email"]
+
+        # Build the parent-granted document condition
+        if conditions:
+            if len(conditions) == 1:
+                doc_condition = conditions[0]
+            else:
+                doc_condition = {"$or": conditions}
+            parent_granted = {"$and": [{"owner_id": {"$eq": parent_email}}, doc_condition]}
         else:
-            doc_condition = {"$or": conditions}
+            parent_granted = None
 
-        return {"$and": [parent_condition, doc_condition]}
+        # Child's own uploads condition (always included if child has an email)
+        child_own = {"owner_id": {"$eq": child_email}} if child_email else None
+
+        # Combine: child's own uploads OR parent-granted documents
+        active_conditions = [c for c in [child_own, parent_granted] if c is not None]
+
+        if not active_conditions:
+            # No permissions at all → return a sentinel that matches nothing
+            return {"user_id": {"$eq": "__NO_ACCESS__"}}
+
+        if len(active_conditions) == 1:
+            return active_conditions[0]
+
+        return {"$or": active_conditions}
