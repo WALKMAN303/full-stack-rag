@@ -471,17 +471,44 @@ def get_tokens():
 
 @app.get("/api/sources")
 def get_sources(user: dict = Depends(get_current_user)):
-    uid      = user["email"]
-    docs_dir = os.path.join(".", "documents", uid)
-    if not os.path.exists(docs_dir):
+    uid = user["email"]
+
+    if user["role"] == "parent":
+        # Parents see their own uploaded files
+        docs_dir = os.path.join(".", "documents", uid)
+        if not os.path.exists(docs_dir):
+            return {"sources": []}
+        files = [
+            f for f in os.listdir(docs_dir)
+            if os.path.isfile(os.path.join(docs_dir, f))
+            and not f.startswith(".")
+            and f.lower().endswith((".txt", ".pdf"))
+        ]
+        return {"sources": files}
+
+    # Child path — return the document_ids (filenames) the parent has granted access to.
+    # We also verify those files actually exist in the parent's folder so the list is accurate.
+    if not rag or not rag.db or not rag.db.rbac:
         return {"sources": []}
-    files = [
-        f for f in os.listdir(docs_dir)
-        if os.path.isfile(os.path.join(docs_dir, f))
-        and not f.startswith(".")
-        and f.lower().endswith((".txt", ".pdf"))
-    ]
-    return {"sources": files}
+
+    perms = rag.db.rbac.get_permissions(user["id"])
+    allocated = perms.get("document_ids", [])
+
+    if not allocated:
+        return {"sources": []}
+
+    # Resolve which of the granted filenames actually exist in the parent's documents folder
+    parent_row = rag.db.rbac.get_user(user["parent_id"])
+    if not parent_row:
+        return {"sources": []}
+
+    parent_docs_dir = os.path.join(".", "documents", parent_row["email"])
+    existing = []
+    for filename in allocated:
+        if os.path.isfile(os.path.join(parent_docs_dir, filename)):
+            existing.append(filename)
+
+    return {"sources": existing}
 
 @app.post("/api/sources")
 async def upload_source(file: UploadFile = File(...), user: dict = Depends(get_current_user)):

@@ -336,8 +336,12 @@ class RBACManager:
             # No permissions at all → return a sentinel that matches nothing
             return {"user_id": {"$eq": "__NO_ACCESS__"}}
 
-        # All accessible documents must also belong to the parent
-        parent_condition = {"owner_id": {"$eq": str(user["parent_id"])}}
+        # All accessible documents must also belong to the parent.
+        # owner_id is stored as the parent's EMAIL string (set in rag_pipeline.add_document),
+        # NOT their integer ID — so we must look up the parent's email here.
+        parent_row = self.get_user(user["parent_id"])
+        parent_email = parent_row["email"] if parent_row else ""
+        parent_condition = {"owner_id": {"$eq": parent_email}}
 
         if len(conditions) == 1:
             doc_condition = conditions[0]
