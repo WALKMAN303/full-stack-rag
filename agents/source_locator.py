@@ -56,7 +56,7 @@ class SourceLocatorAgent:
     def __init__(self, vectorstore):
         self.vectorstore = vectorstore
 
-    def run(self, question: str, user_id: str) -> Agent1Output:
+    def run(self, question: str, user_id: str, chroma_filter: dict = None) -> Agent1Output:
         t0 = time.time()
 
         if self.vectorstore is None:
@@ -65,9 +65,12 @@ class SourceLocatorAgent:
                 elapsed_sec=0.0, retrieval_hit=False
             )
 
+        # Use chroma_filter if provided (RBAC), otherwise fall back to user_id filter
+        active_filter = chroma_filter if chroma_filter is not None else {"user_id": user_id}
+
         # ── Step 1: Broad retrieval across all sources ────────────────────────
         raw_results = self.vectorstore.similarity_search_with_relevance_scores(
-            question, k=AGENT1_TOP_K, score_threshold=AGENT1_SCORE_THRESH, filter={"user_id": user_id}
+            question, k=AGENT1_TOP_K, score_threshold=AGENT1_SCORE_THRESH, filter=active_filter
         )
 
         if not raw_results:

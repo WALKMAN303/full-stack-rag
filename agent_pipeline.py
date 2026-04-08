@@ -39,7 +39,7 @@ class AgentPipeline:
             tracker = rag_pipeline.tracker,
         )
 
-    def run_stream(self, question: str, user_id: str, memory=None):
+    def run_stream(self, question: str, user_id: str, memory=None, chroma_filter=None):
         """
         Two-agent pipeline with streaming.
 
@@ -54,7 +54,7 @@ class AgentPipeline:
         t0 = time.time()
 
         # ── Agent 1 ───────────────────────────────────────────────────────────
-        a1 = self.agent1.run(question, user_id=user_id)
+        a1 = self.agent1.run(question, user_id=user_id, chroma_filter=chroma_filter)
 
         agent1_payload = {
             "sources_found": [
@@ -142,14 +142,14 @@ class AgentPipeline:
             question, answer, mode, sources, token_usage,
             elapsed_sec, retrieval_hit, agent_trail
         """
-    def run(self, question: str, user_id: str, memory=None) -> dict:
+    def run(self, question: str, user_id: str, memory=None, chroma_filter=None) -> dict:
         t0 = time.time()
 
         # ── Agent 1: Source Locator ───────────────────────────────────────────
         print(f"\n{'='*55}")
         print(f"[Agent Pipeline] Question: {question}")
         print(f"{'='*55}")
-        a1 = self.agent1.run(question, user_id=user_id)
+        a1 = self.agent1.run(question, user_id=user_id, chroma_filter=chroma_filter)
 
         if not a1.retrieval_hit:
             answer = "I cannot answer this question based on the provided documents."

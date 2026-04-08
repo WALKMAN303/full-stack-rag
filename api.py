@@ -50,7 +50,6 @@ class AuthRequest(BaseModel):
 # ── Authentication ─────────────────────────────────────────────────────────────
 
 security = HTTPBearer()
-import bcrypt
 # pwd_context removed in favor of direct bcrypt usage
 SECRET_KEY = os.environ.get("JWT_SECRET", "super-secret-default-key-1234")
 ALGORITHM = "HS256"
@@ -99,6 +98,9 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     user = rag.db.rbac.get_user_by_email(email)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    # Blocked users are rejected at the gate — every protected route uses this dependency
+    if not user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Account is blocked. Contact an administrator.")
     return user
 
 
@@ -128,6 +130,10 @@ def login(body: AuthRequest):
     user = rag.db.rbac.get_user_by_email(body.email)
     if not user or not verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    # Reject blocked users immediately
+    if not user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Account is blocked. Contact an administrator.")
 
     expires = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)
     token = jwt.encode({"sub": str(user["email"]), "exp": expires}, SECRET_KEY, algorithm=ALGORITHM)
@@ -226,6 +232,14 @@ def chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_user))
             sources           = result["sources"],
         )
 
+        # ── Per-user usage log (admin dashboard reads rag_usage_logs) ─────────
+        if rag.db.rbac and user.get("id"):
+            rag.db.rbac.log_usage(
+                user_id           = user["id"],
+                tokens_prompt     = u["prompt_tokens"],
+                tokens_completion = u["completion_tokens"],
+            )
+
         thread.add_message("user", question)
         thread.add_message("assistant", result["answer"],
             sources=result["sources"], token_usage=u,
@@ -278,6 +292,14 @@ def agent_chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_
             sources           = result["sources"],
         )
 
+        # ── Per-user usage log (admin dashboard reads rag_usage_logs) ─────────
+        if rag.db.rbac and user.get("id"):
+            rag.db.rbac.log_usage(
+                user_id           = user["id"],
+                tokens_prompt     = u["prompt_tokens"],
+                tokens_completion = u["completion_tokens"],
+            )
+
         thread.add_message("user", question)
         thread.add_message(
             "assistant",
@@ -288,6 +310,7 @@ def agent_chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_
         )
         if thread.messages:
             thread.messages[-1].agent_trail = result.get("agent_trail")
+            thread.messages[-1].mode = "agent"
 
         if len(thread.messages) == 2:
             thread.title = question[:40] + ("..." if len(question) > 40 else "")
@@ -343,6 +366,13 @@ def chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_current
                     retrieval_hit=meta["retrieval_hit"],
                     sources=meta["sources"],
                 )
+                # ── Per-user usage log (admin dashboard reads rag_usage_logs) ─
+                if rag.db.rbac and user.get("id"):
+                    rag.db.rbac.log_usage(
+                        user_id           = user["id"],
+                        tokens_prompt     = u["prompt_tokens"],
+                        tokens_completion = u["completion_tokens"],
+                    )
                 thread.add_message("user", question)
                 thread.add_message("assistant", meta["answer"],
                     sources=meta["sources"], token_usage=u,
@@ -401,12 +431,20 @@ def agent_chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_c
                     retrieval_hit=meta["retrieval_hit"],
                     sources=meta["sources"],
                 )
+                # ── Per-user usage log (admin dashboard reads rag_usage_logs) ─
+                if rag.db.rbac and user.get("id"):
+                    rag.db.rbac.log_usage(
+                        user_id           = user["id"],
+                        tokens_prompt     = u["prompt_tokens"],
+                        tokens_completion = u["completion_tokens"],
+                    )
                 thread.add_message("user", question)
                 thread.add_message("assistant", meta["answer"],
                     sources=meta["sources"], token_usage=u,
                     elapsed_sec=meta["elapsed_sec"])
                 if thread.messages:
                     thread.messages[-1].agent_trail = meta.get("agent_trail")
+                    thread.messages[-1].mode = "agent"
                 if len(thread.messages) == 2:
                     thread.title = question[:40] + ("..." if len(question) > 40 else "")
                 meta["thread_id"] = request.thread_id
@@ -727,3 +765,119 @@ def shutdown_event():
     if rag is not None:
         rag.session_summary()
         rag.close()
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ADMIN ROUTER
+# All routes require role == 'admin' in the JWT (enforced by require_admin).
+# Admins never interact with ChromaDB — these are pure MySQL/analytics routes.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    """
+    FastAPI dependency — rejects any token whose role is not 'admin'.
+    Attach as Depends(require_admin) on every admin route.
+    """
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    return user
+
+
+# ── GET /api/admin/users ───────────────────────────────────────────────────────
+# Returns every non-admin user with their is_active status.
+
+@app.get("/api/admin/users")
+def admin_list_users(admin: dict = Depends(require_admin)):
+    """List all users (parents + children) with blocked/active status."""
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    users = rag.db.rbac.admin_list_users()
+    return {"users": users}
+
+
+# ── PATCH /api/admin/users/{user_id}/block ────────────────────────────────────
+
+@app.patch("/api/admin/users/{user_id}/block")
+def admin_block_user(user_id: int, admin: dict = Depends(require_admin)):
+    """Block a user — they will receive 403 on their next request."""
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    ok = rag.db.rbac.admin_set_active(user_id, is_active=False)
+    if not ok:
+        raise HTTPException(status_code=404, detail="User not found or is an admin.")
+    return {"message": f"User {user_id} blocked."}
+
+
+# ── PATCH /api/admin/users/{user_id}/unblock ─────────────────────────────────
+
+@app.patch("/api/admin/users/{user_id}/unblock")
+def admin_unblock_user(user_id: int, admin: dict = Depends(require_admin)):
+    """Restore access for a previously blocked user."""
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    ok = rag.db.rbac.admin_set_active(user_id, is_active=True)
+    if not ok:
+        raise HTTPException(status_code=404, detail="User not found or is an admin.")
+    return {"message": f"User {user_id} unblocked."}
+
+
+# ── PATCH /api/admin/users/{user_id} — edit role / password ──────────────────
+
+class AdminEditUserRequest(BaseModel):
+    role: Optional[str] = None          # 'parent' | 'child'
+    new_password: Optional[str] = None  # plain-text; will be hashed server-side
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_edit_user(user_id: int, body: AdminEditUserRequest,
+                    admin: dict = Depends(require_admin)):
+    """Update a user's role and/or password."""
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    if body.role and body.role not in ("parent", "child"):
+        raise HTTPException(status_code=400, detail="Role must be 'parent' or 'child'.")
+    password_hash = None
+    if body.new_password:
+        if len(body.new_password) < 6:
+            raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+        password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+    ok = rag.db.rbac.admin_edit_user(user_id, role=body.role, password_hash=password_hash)
+    if not ok:
+        raise HTTPException(status_code=404, detail="User not found or is an admin.")
+    return {"message": f"User {user_id} updated."}
+
+
+# ── GET /api/admin/usage ──────────────────────────────────────────────────────
+
+@app.get("/api/admin/usage")
+def admin_usage_stats(days: int = 30, admin: dict = Depends(require_admin)):
+    """
+    Per-user token usage aggregated over the last `days` days (default 30).
+    Query param: ?days=7  for the last week, etc.
+    """
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    stats = rag.db.rbac.admin_usage_stats(days=days)
+    return {"days": days, "stats": stats}
+
+
+# ── POST /api/admin/signup ────────────────────────────────────────────────────
+# Convenience endpoint to create the first admin from the command line.
+# Disable or restrict this in production once the admin account exists.
+
+@app.post("/api/admin/signup", status_code=201)
+def admin_signup(body: AuthRequest, admin: dict = Depends(require_admin)):
+    """
+    Create a new admin account. Requires an existing admin token.
+    This prevents public admin registration.
+    """
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    hashed_pw = hash_password(body.password)
+    uid = rag.db.rbac.create_admin_user(body.email, hashed_pw)
+    if not uid:
+        raise HTTPException(status_code=400, detail="Email already taken or DB error.")
+    return {"message": "Admin account created.", "user_id": uid}
+
+# Add to api.py — one line
+@app.get("/admin")
+def serve_admin():
+    return FileResponse(os.path.join(static_dir, "admin.html"))

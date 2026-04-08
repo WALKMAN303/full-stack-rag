@@ -6,10 +6,19 @@ Handles MySQL persistence for RAG token usage.
 Tables created automatically on first run:
   - rag_sessions   : one row per session (aggregated totals updated at end)
   - rag_query_logs : one row per query (detailed per-query stats)
+
+Connection strategy
+-------------------
+Uses mysql.connector's built-in connection pool (pool_size=5).
+Every _connection() call checks out a dedicated connection from the pool,
+uses it for exactly one operation, then returns it — eliminating the
+"Commands out of sync" (MySQL 2014) error that occurs when a single
+shared connection is used concurrently from multiple threads.
 """
 
 from __future__ import annotations
 import datetime
+from contextlib import contextmanager
 
 # RBAC — imported lazily to avoid circular issues if rbac_manager imports db_manager
 _rbac_manager_module = None
@@ -22,6 +31,7 @@ def _get_rbac_cls():
 try:
     import mysql.connector
     from mysql.connector import Error as MySQLError
+    from mysql.connector.pooling import MySQLConnectionPool
     _MYSQL_AVAILABLE = True
 except ImportError:
     _MYSQL_AVAILABLE = False
@@ -75,6 +85,8 @@ CREATE TABLE IF NOT EXISTS rag_query_logs (
 class DBManager:
     """
     MySQL wrapper for RAG usage persistence.
+    Uses a connection pool — each operation gets its own connection,
+    so concurrent FastAPI threads never collide on the same socket.
     Safe to use even if MySQL is unavailable — all methods no-op with a warning.
     """
 
@@ -86,9 +98,9 @@ class DBManager:
         password: str = "",
         database: str = "rag_db",
     ):
-        self._conn      = None
+        self._pool      = None
         self._available = False
-        self.rbac       = None   # RBACManager — set after successful connect
+        self.rbac       = None
 
         if not _MYSQL_AVAILABLE:
             print("Warning: mysql-connector-python not installed — DB logging disabled.")
@@ -109,42 +121,62 @@ class DBManager:
             cur.close()
             tmp.close()
 
-            # Step 2: connect to the target database
-            self._conn = mysql.connector.connect(
-                host=host,
-                port=port,
-                user=user,
-                password=password,
-                database=database,
-                autocommit=True,
+            # Step 2: create a connection pool for the target database
+            self._conn_cfg = {
+                "host":       host,
+                "port":       port,
+                "user":       user,
+                "password":   password,
+                "database":   database,
+                "autocommit": True,
+            }
+            self._pool = MySQLConnectionPool(
+                pool_name="rag_pool",
+                pool_size=5,
+                **self._conn_cfg,
             )
+
             self._ensure_tables()
             self._available = True
-            # ── RBAC ──────────────────────────────────────────────────────────
-            self.rbac = _get_rbac_cls()(self._conn)
-            print(f"MySQL connected -> {database}@{host}:{port}")
+
+            # RBAC receives the pool so it draws connections the same way
+            self.rbac = _get_rbac_cls()(self._pool, self._conn_cfg)
+            print(f"MySQL connected (pool_size=5) -> {database}@{host}:{port}")
 
         except MySQLError as e:
             print(f"Warning: MySQL connection failed: {e}")
             print("         Token usage will still be tracked in memory.")
 
+    # ── Connection helper ─────────────────────────────────────────────────────
+
+    @contextmanager
+    def _connection(self):
+        """
+        Check out a connection from the pool, yield it, then return it.
+        conn.close() on a pooled connection returns it to the pool —
+        it does NOT close the underlying socket.
+        """
+        conn = self._pool.get_connection()
+        try:
+            if not conn.is_connected():
+                conn.reconnect(attempts=3, delay=1)
+            yield conn
+        finally:
+            conn.close()
+
     # ── Table setup ───────────────────────────────────────────────────────────
 
     def _ensure_tables(self):
-        cur = self._conn.cursor()
-        cur.execute(_CREATE_USERS)
-        cur.execute(_CREATE_SESSIONS)
-        cur.execute(_CREATE_QUERY_LOGS)
-        cur.close()
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(_CREATE_USERS)
+            cur.execute(_CREATE_SESSIONS)
+            cur.execute(_CREATE_QUERY_LOGS)
+            cur.close()
 
     # ── Authentication ────────────────────────────────────────────────────────
 
     def create_user(self, email: str, password_hash: str) -> int | None:
-        """
-        Insert a new PARENT user.
-        Delegates to RBACManager so the role column is set correctly.
-        Returns user_id or None if failed/duplicate.
-        """
         if not self._available:
             return None
         try:
@@ -154,7 +186,6 @@ class DBManager:
             return None
 
     def get_user_by_email(self, email: str) -> dict | None:
-        """Fetch user record by email (includes role, parent_id, can_upload)."""
         if not self._available:
             return None
         try:
@@ -165,107 +196,72 @@ class DBManager:
 
     # ── Session lifecycle ─────────────────────────────────────────────────────
 
-    def start_session(
-        self,
-        model_name: str    = "llama3.2",
-        token_backend: str = "tiktoken",
-    ):
-        """Insert a new session row. Returns its integer ID, or None if unavailable."""
+    def start_session(self, model_name: str = "llama3.2", token_backend: str = "tiktoken"):
         if not self._available:
             return None
         try:
-            cur = self._conn.cursor()
-            cur.execute(
-                "INSERT INTO rag_sessions (started_at, model_name, token_backend) "
-                "VALUES (%s, %s, %s)",
-                (datetime.datetime.now(), model_name, token_backend),
-            )
-            session_id = cur.lastrowid
-            cur.close()
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "INSERT INTO rag_sessions (started_at, model_name, token_backend) "
+                    "VALUES (%s, %s, %s)",
+                    (datetime.datetime.now(), model_name, token_backend),
+                )
+                session_id = cur.lastrowid
+                cur.close()
             print(f"DB session started — session_id: {session_id}")
             return session_id
         except MySQLError as e:
             print(f"Warning: DB start_session error: {e}")
             return None
 
-    def close_session(
-        self,
-        session_id,
-        total_prompt: int,
-        total_completion: int,
-        total_tokens: int,
-        query_count: int,
-    ):
-        """Update the session row with final aggregated totals."""
+    def close_session(self, session_id, total_prompt: int, total_completion: int,
+                      total_tokens: int, query_count: int):
         if not self._available or session_id is None:
             return
         try:
-            cur = self._conn.cursor()
-            cur.execute(
-                """UPDATE rag_sessions
-                   SET ended_at=%s,
-                       query_count=%s,
-                       total_prompt_tokens=%s,
-                       total_completion_tokens=%s,
-                       total_tokens=%s
-                   WHERE id=%s""",
-                (
-                    datetime.datetime.now(),
-                    query_count,
-                    total_prompt,
-                    total_completion,
-                    total_tokens,
-                    session_id,
-                ),
-            )
-            cur.close()
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """UPDATE rag_sessions
+                       SET ended_at=%s, query_count=%s,
+                           total_prompt_tokens=%s, total_completion_tokens=%s,
+                           total_tokens=%s
+                       WHERE id=%s""",
+                    (datetime.datetime.now(), query_count, total_prompt,
+                     total_completion, total_tokens, session_id),
+                )
+                cur.close()
             print(f"DB session closed — total tokens saved: {total_tokens}")
         except MySQLError as e:
             print(f"Warning: DB close_session error: {e}")
 
     # ── Per-query logging ─────────────────────────────────────────────────────
 
-    def log_query(
-        self,
-        session_id,
-        query_id: int,
-        question: str,
-        answer: str,
-        prompt_tokens: int,
-        completion_tokens: int,
-        elapsed_sec: float,
-        retrieval_hit: bool,
-        sources: list,
-    ):
-        """Insert one detailed row into rag_query_logs."""
+    def log_query(self, session_id, query_id: int, question: str, answer: str,
+                  prompt_tokens: int, completion_tokens: int, elapsed_sec: float,
+                  retrieval_hit: bool, sources: list):
         if not self._available or session_id is None:
             return
         try:
-            cur = self._conn.cursor()
-            cur.execute(
-                """INSERT INTO rag_query_logs
-                   (session_id, query_id, asked_at, question, answer,
-                    prompt_tokens, completion_tokens, total_tokens,
-                    elapsed_sec, retrieval_hit, sources)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    session_id,
-                    query_id,
-                    datetime.datetime.now(),
-                    question[:2000],
-                    answer[:4000],
-                    prompt_tokens,
-                    completion_tokens,
-                    prompt_tokens + completion_tokens,
-                    elapsed_sec,
-                    int(retrieval_hit),
-                    ", ".join(sources)[:500],
-                ),
-            )
-            cur.close()
+            with self._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """INSERT INTO rag_query_logs
+                       (session_id, query_id, asked_at, question, answer,
+                        prompt_tokens, completion_tokens, total_tokens,
+                        elapsed_sec, retrieval_hit, sources)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (session_id, query_id, datetime.datetime.now(),
+                     question[:2000], answer[:4000],
+                     prompt_tokens, completion_tokens,
+                     prompt_tokens + completion_tokens,
+                     elapsed_sec, int(retrieval_hit),
+                     ", ".join(sources)[:500]),
+                )
+                cur.close()
             print(f"DB saved — query #{query_id} | "
-                  f"prompt: {prompt_tokens} | "
-                  f"completion: {completion_tokens} | "
+                  f"prompt: {prompt_tokens} | completion: {completion_tokens} | "
                   f"total: {prompt_tokens + completion_tokens}")
         except MySQLError as e:
             print(f"Warning: DB log_query error: {e}")
@@ -273,9 +269,7 @@ class DBManager:
     # ── Cleanup ────────────────────────────────────────────────────────────────
 
     def close(self):
-        if self._conn and self._conn.is_connected():
-            self._conn.close()
-            print("MySQL connection closed.")
+        print("MySQL pool released.")
 
     @property
     def is_available(self) -> bool:

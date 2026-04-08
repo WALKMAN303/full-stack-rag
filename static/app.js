@@ -246,7 +246,7 @@ async function loadThreadMessages(threadId) {
             } else {
                 appendMessage(m.content, false,
                     { ...m.token_usage, elapsed_sec: m.elapsed_sec },
-                    m.sources, m.agent_trail || null);
+                    m.sources, m.mode === 'agent' ? (m.agent_trail || null) : null);
             }
         });
     } catch (e) { console.error("Failed to load messages", e); }
@@ -528,7 +528,7 @@ async function handleSend() {
                 </div>
             `);
 
-            if (finalMeta.agent_trail) {
+            if (finalMeta.agent_trail && activeMode === 'agent') {
                 msgDiv.insertAdjacentHTML('beforeend', buildAgentTrailHTML(finalMeta.agent_trail));
             }
 

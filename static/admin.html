@@ -1,0 +1,1667 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RAG Admin</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap"
+        rel="stylesheet" />
+    <script src="https://unpkg.com/feather-icons"></script>
+    <style>
+        /* ── Design tokens (mirrors existing app) ── */
+        :root {
+            --bg-main: #0A0A0A;
+            --text-primary: #f4f4f5;
+            --text-secondary: #a1a1aa;
+            --brand-lime: #ccff00;
+            --brand-purple: #c084fc;
+            --brand-pink: #f472b6;
+
+
+            --glass-bg: rgba(255, 255, 255, 0.05);
+            --glass-bg-hover: rgba(255, 255, 255, 0.09);
+            --glass-border: rgba(255, 255, 255, 0.1);
+            --transition: all 0.25s ease;
+        }
+
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: var(--bg-main);
+            color: var(--text-primary);
+            min-height: 100vh;
+            overflow: hidden;
+            letter-spacing: 0.3px;
+            line-height: 1.6;
+        }
+
+        /* ── Ambient orb (same as main app) ── */
+        .orb-wrap {
+            position: fixed;
+            top: 35%;
+            left: 60%;
+            transform: translate(-50%, -50%);
+            width: 300px;
+            height: 300px;
+            pointer-events: none;
+            z-index: 0;
+            opacity: 0.45;
+        }
+
+        .orb {
+            width: 250px;
+            height: 250px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 30% 30%, #4a90e2, #21094E, #f472b6);
+            filter: blur(55px);
+            animation: float 8s ease-in-out infinite, pulse 6s infinite alternate;
+        }
+
+        @keyframes float {
+
+            0%,
+            100% {
+                transform: translateY(0) scale(1)
+            }
+
+            50% {
+                transform: translateY(-18px) scale(1.04)
+            }
+        }
+
+        @keyframes pulse {
+            0% {
+                filter: blur(45px) hue-rotate(0deg)
+            }
+
+            100% {
+                filter: blur(70px) hue-rotate(40deg)
+            }
+        }
+
+        /* ── Auth overlay ── */
+        #auth-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: rgba(10, 10, 10, 0.97);
+        }
+
+        .auth-box {
+            background: var(--glass-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid var(--glass-border);
+            border-radius: 18px;
+            padding: 44px 40px;
+            width: 360px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            align-items: center;
+            box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+        }
+
+        .admin-badge {
+            background: linear-gradient(135deg, var(--brand-pink), var(--brand-purple));
+            color: #fff;
+            padding: 5px 18px;
+            border-radius: 20px;
+            font-weight: 700;
+            font-size: 12px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            margin-bottom: 6px;
+        }
+
+        .auth-box h2 {
+            font-size: 22px;
+            font-weight: 400;
+            color: var(--text-primary);
+        }
+
+        .auth-input {
+            width: 100%;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid var(--glass-border);
+            background: rgba(0, 0, 0, 0.35);
+            color: white;
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .auth-input:focus {
+            border-color: var(--brand-lime);
+        }
+
+        .auth-btn {
+            width: 100%;
+            padding: 13px;
+            border-radius: 10px;
+            border: none;
+            background: rgba(204, 255, 0, 0.15);
+            color: var(--brand-lime);
+            font-weight: 600;
+            font-size: 15px;
+            cursor: pointer;
+            font-family: inherit;
+            transition: var(--transition);
+            letter-spacing: 0.5px;
+        }
+
+        .auth-btn:hover {
+            background: rgba(204, 255, 0, 0.25);
+        }
+
+        #auth-error {
+            color: var(--brand-pink);
+            font-size: 13px;
+            min-height: 16px;
+            text-align: center;
+        }
+
+        /* ── App shell ── */
+        #app {
+            display: none;
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+
+        .layout {
+            display: flex;
+            width: 100%;
+            height: 100%;
+            position: relative;
+            z-index: 1;
+        }
+
+        /* ── Sidebar ── */
+        .sidebar {
+            width: 260px;
+            flex-shrink: 0;
+            background: rgba(10, 10, 10, 0.7);
+            backdrop-filter: blur(18px);
+            border-right: 1px solid var(--glass-border);
+            display: flex;
+            flex-direction: column;
+            padding: 28px 20px;
+            gap: 6px;
+        }
+
+        .sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 32px;
+            padding: 0 4px;
+        }
+
+        .brand-pill {
+            background: linear-gradient(135deg, var(--brand-lime), #4ade80);
+            color: #000;
+            padding: 5px 14px;
+            border-radius: 20px;
+            font-weight: 700;
+            font-size: 13px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+        }
+
+        .brand-sub {
+            font-size: 11px;
+            color: var(--brand-pink);
+            font-weight: 600;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            opacity: 0.9;
+        }
+
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 14px;
+            border-radius: 10px;
+            background: transparent;
+            border: 1px solid transparent;
+            color: var(--text-secondary);
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition);
+            font-family: inherit;
+            text-align: left;
+            width: 100%;
+        }
+
+        .nav-item:hover {
+            background: var(--glass-bg-hover);
+            color: var(--text-primary);
+        }
+
+        .nav-item.active {
+            background: var(--glass-bg-hover);
+            border-color: rgba(255, 255, 255, 0.15);
+            color: var(--text-primary);
+        }
+
+        .nav-item.active svg {
+            color: var(--brand-lime);
+            filter: drop-shadow(0 0 6px rgba(204, 255, 0, 0.5));
+        }
+
+        .nav-item svg {
+            width: 17px;
+            height: 17px;
+            opacity: 0.7;
+            flex-shrink: 0;
+            transition: var(--transition);
+        }
+
+        .nav-item:hover svg,
+        .nav-item.active svg {
+            opacity: 1;
+        }
+
+        .sidebar-footer {
+            margin-top: auto;
+            padding-top: 16px;
+            border-top: 1px solid var(--glass-border);
+        }
+
+        .admin-user-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--glass-border);
+        }
+
+        .admin-user-email {
+            font-size: 12px;
+            color: var(--text-secondary);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 160px;
+        }
+
+        .logout-btn {
+            background: none;
+            border: none;
+            color: var(--brand-pink);
+            cursor: pointer;
+            padding: 4px;
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            transition: var(--transition);
+        }
+
+        .logout-btn:hover {
+            background: rgba(244, 114, 182, 0.1);
+        }
+
+        .logout-btn svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        /* ── Main content ── */
+        .main {
+            flex: 1;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .page {
+            display: none;
+            flex-direction: column;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        .page.active {
+            display: flex;
+        }
+
+        .page-header {
+            padding: 24px 32px 20px;
+            border-bottom: 1px solid var(--glass-border);
+            background: rgba(10, 10, 10, 0.5);
+            backdrop-filter: blur(10px);
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+
+        .page-title {
+            font-size: 20px;
+            font-weight: 500;
+        }
+
+        .page-sub {
+            font-size: 13px;
+            color: var(--text-secondary);
+            margin-top: 2px;
+        }
+
+        .page-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 28px 32px;
+        }
+
+        .page-body::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .page-body::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 4px;
+        }
+
+        /* ── Glass card ── */
+        .card {
+            background: var(--glass-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--glass-border);
+            border-radius: 14px;
+            box-shadow: 0 4px 24px rgba(0, 0, 0, 0.25);
+        }
+
+        /* ── Stats row ── */
+        .stats-row {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .stat-card {
+            padding: 20px 22px;
+            border-radius: 14px;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+        }
+
+        .stat-label {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-secondary);
+            margin-bottom: 8px;
+        }
+
+        .stat-value {
+            font-size: 34px;
+            font-weight: 600;
+            line-height: 1;
+        }
+
+        .stat-value.lime {
+            color: var(--brand-lime);
+        }
+
+        .stat-value.purple {
+            color: var(--brand-purple);
+        }
+
+        .stat-value.pink {
+            color: var(--brand-pink);
+        }
+
+        .stat-value.red {
+            color: var(--brand-pink);
+        }
+
+        /* blocked uses pink */
+
+        /* ── Search / filter bar ── */
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .search-wrap {
+            flex: 1;
+            position: relative;
+        }
+
+        .search-wrap svg {
+            position: absolute;
+            left: 12px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 15px;
+            height: 15px;
+            color: var(--text-secondary);
+            pointer-events: none;
+        }
+
+        .search-input {
+            width: 100%;
+            padding: 10px 14px 10px 36px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--glass-border);
+            border-radius: 9px;
+            color: var(--text-primary);
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .search-input:focus {
+            border-color: var(--brand-lime);
+        }
+
+        .filter-btn {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            padding: 9px 16px;
+            border-radius: 9px;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            color: var(--text-secondary);
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition);
+            font-family: inherit;
+        }
+
+        .filter-btn:hover {
+            background: var(--glass-bg-hover);
+            color: var(--text-primary);
+        }
+
+        .filter-btn.active {
+            border-color: var(--brand-lime);
+            color: var(--brand-lime);
+        }
+
+        .filter-btn svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        .refresh-btn {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            padding: 9px 16px;
+            border-radius: 9px;
+            background: rgba(204, 255, 0, 0.1);
+            border: 1px solid rgba(204, 255, 0, 0.25);
+            color: var(--brand-lime);
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition);
+            font-family: inherit;
+        }
+
+        .refresh-btn:hover {
+            background: rgba(204, 255, 0, 0.18);
+        }
+
+        .refresh-btn svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        .refresh-btn.spinning svg {
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        /* ── Table ── */
+        .table-wrap {
+            overflow-x: auto;
+            border-radius: 14px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            border-radius: 14px;
+            overflow: hidden;
+        }
+
+        thead tr {
+            border-bottom: 1px solid var(--glass-border);
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        th {
+            padding: 13px 18px;
+            text-align: left;
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-secondary);
+        }
+
+        tbody tr {
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+            transition: background 0.15s;
+        }
+
+        tbody tr:last-child {
+            border-bottom: none;
+        }
+
+        tbody tr:hover {
+            background: rgba(255, 255, 255, 0.03);
+        }
+
+        td {
+            padding: 14px 18px;
+            font-size: 14px;
+            vertical-align: middle;
+        }
+
+        /* ── Badges ── */
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .badge-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+        }
+
+        .badge.active {
+            background: rgba(204, 255, 0, 0.12);
+            color: var(--brand-lime);
+            border: 1px solid rgba(204, 255, 0, 0.25);
+        }
+
+        .badge.active .badge-dot {
+            background: var(--brand-lime);
+            box-shadow: 0 0 6px var(--brand-lime);
+        }
+
+        .badge.blocked {
+            background: rgba(244, 114, 182, 0.12);
+            color: var(--brand-pink);
+            border: 1px solid rgba(244, 114, 182, 0.25);
+        }
+
+        .badge.blocked .badge-dot {
+            background: var(--brand-pink);
+        }
+
+        .badge.parent {
+            background: rgba(192, 132, 252, 0.12);
+            color: var(--brand-purple);
+            border: 1px solid rgba(192, 132, 252, 0.25);
+        }
+
+        .badge.child {
+            background: rgba(244, 114, 182, 0.12);
+            color: var(--brand-pink);
+            border: 1px solid rgba(244, 114, 182, 0.25);
+        }
+
+        /* ── Action buttons in table ── */
+        .tbl-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 500;
+            font-family: inherit;
+            cursor: pointer;
+            border: 1px solid transparent;
+            transition: var(--transition);
+        }
+
+        .tbl-btn svg {
+            width: 12px;
+            height: 12px;
+        }
+
+        .tbl-btn.block {
+            background: rgba(244, 114, 182, 0.1);
+            color: var(--brand-pink);
+            border-color: rgba(244, 114, 182, 0.25);
+        }
+
+        .tbl-btn.block:hover {
+            background: rgba(244, 114, 182, 0.2);
+        }
+
+        .tbl-btn.unblock {
+            background: rgba(204, 255, 0, 0.1);
+            color: var(--brand-lime);
+            border-color: rgba(204, 255, 0, 0.25);
+        }
+
+        .tbl-btn.unblock:hover {
+            background: rgba(204, 255, 0, 0.2);
+        }
+
+        .tbl-btn:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        /* ── Usage page ── */
+        .days-tabs {
+            display: flex;
+            gap: 6px;
+        }
+
+        .days-tab {
+            padding: 7px 16px;
+            border-radius: 8px;
+            background: var(--glass-bg);
+            border: 1px solid var(--glass-border);
+            color: var(--text-secondary);
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition);
+            font-family: inherit;
+        }
+
+        .days-tab.active {
+            background: rgba(204, 255, 0, 0.1);
+            border-color: rgba(204, 255, 0, 0.3);
+            color: var(--brand-lime);
+        }
+
+        .days-tab:hover:not(.active) {
+            background: var(--glass-bg-hover);
+            color: var(--text-primary);
+        }
+
+        /* Progress bar for tokens */
+        .token-bar-wrap {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .token-bar {
+            flex: 1;
+            height: 5px;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 3px;
+            overflow: hidden;
+            min-width: 60px;
+        }
+
+        .token-bar-fill {
+            height: 100%;
+            border-radius: 3px;
+            background: linear-gradient(90deg, var(--brand-lime), var(--brand-pink));
+            transition: width 0.5s ease;
+        }
+
+        .token-val {
+            font-size: 13px;
+            color: var(--text-primary);
+            font-weight: 500;
+            min-width: 52px;
+            text-align: right;
+        }
+
+        /* ── Empty / loading states ── */
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--text-secondary);
+            font-size: 14px;
+        }
+
+        .empty-state svg {
+            width: 32px;
+            height: 32px;
+            opacity: 0.3;
+            margin-bottom: 12px;
+            display: block;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .skeleton {
+            background: rgba(255, 255, 255, 0.06);
+            border-radius: 6px;
+            animation: shimmer 1.4s infinite;
+        }
+
+        @keyframes shimmer {
+
+            0%,
+            100% {
+                opacity: 0.6
+            }
+
+            50% {
+                opacity: 1
+            }
+        }
+
+        /* ── Toast ── */
+        #toast {
+            position: fixed;
+            bottom: 28px;
+            right: 28px;
+            padding: 12px 20px;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 500;
+            backdrop-filter: blur(16px);
+            border: 1px solid var(--glass-border);
+            z-index: 9999;
+            pointer-events: none;
+            opacity: 0;
+            transform: translateY(8px);
+            transition: opacity 0.25s ease, transform 0.25s ease;
+        }
+
+        #toast.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        #toast.success {
+            background: rgba(204, 255, 0, 0.18);
+            color: var(--brand-lime);
+            border-color: rgba(204, 255, 0, 0.3);
+        }
+
+        #toast.error {
+            background: rgba(244, 114, 182, 0.18);
+            color: var(--brand-pink);
+            border-color: rgba(244, 114, 182, 0.3);
+        }
+
+        /* ── Confirm modal ── */
+        #confirm-modal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(4px);
+            z-index: 8888;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #confirm-modal.open {
+            display: flex;
+        }
+
+        .confirm-box {
+            background: #111;
+            border: 1px solid var(--glass-border);
+            border-radius: 16px;
+            padding: 32px;
+            width: 340px;
+            box-shadow: 0 8px 40px rgba(0, 0, 0, 0.7);
+        }
+
+        .confirm-box h3 {
+            font-size: 17px;
+            margin-bottom: 10px;
+        }
+
+        .confirm-box p {
+            font-size: 14px;
+            color: var(--text-secondary);
+            margin-bottom: 24px;
+            line-height: 1.5;
+        }
+
+        .confirm-btns {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+        }
+
+        .confirm-cancel {
+            padding: 9px 20px;
+            border-radius: 8px;
+            background: transparent;
+            border: 1px solid var(--glass-border);
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 14px;
+            cursor: pointer;
+            transition: var(--transition);
+        }
+
+        .confirm-cancel:hover {
+            background: var(--glass-bg-hover);
+            color: var(--text-primary);
+        }
+
+        .confirm-ok {
+            padding: 9px 20px;
+            border-radius: 8px;
+            background: rgba(244, 114, 182, 0.15);
+            border: 1px solid rgba(244, 114, 182, 0.35);
+            color: var(--brand-pink);
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: var(--transition);
+        }
+
+        .confirm-ok:hover {
+            background: rgba(244, 114, 182, 0.28);
+        }
+
+        .confirm-ok.unblock-ok {
+            background: rgba(204, 255, 0, 0.15);
+            border-color: rgba(204, 255, 0, 0.35);
+            color: var(--brand-lime);
+        }
+
+        .confirm-ok.unblock-ok:hover {
+            background: rgba(204, 255, 0, 0.28);
+        }
+
+        /* ── Edit button ── */
+        .tbl-btn.edit {
+            background: rgba(192, 132, 252, 0.1);
+            color: var(--brand-purple);
+            border-color: rgba(192, 132, 252, 0.25);
+        }
+
+        .tbl-btn.edit:hover {
+            background: rgba(192, 132, 252, 0.2);
+        }
+
+        /* ── Edit modal ── */
+        #edit-modal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(4px);
+            z-index: 8888;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #edit-modal.open {
+            display: flex;
+        }
+
+        .edit-box {
+            background: #111;
+            border: 1px solid var(--glass-border);
+            border-radius: 16px;
+            padding: 32px;
+            width: 380px;
+            box-shadow: 0 8px 40px rgba(0, 0, 0, 0.7);
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .edit-box h3 {
+            font-size: 17px;
+            margin-bottom: 2px;
+        }
+
+        .edit-label {
+            font-size: 12px;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            margin-bottom: 5px;
+        }
+
+        .edit-select {
+            width: 100%;
+            padding: 10px 14px;
+            border-radius: 9px;
+            border: 1px solid var(--glass-border);
+            background: rgba(0, 0, 0, 0.4);
+            color: var(--text-primary);
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+            cursor: pointer;
+        }
+
+        .edit-select:focus {
+            border-color: var(--brand-purple);
+        }
+
+        .edit-select option {
+            background: #1a1a1a;
+        }
+
+        .edit-new-password {
+            width: 100%;
+            padding: 10px 14px;
+            border-radius: 9px;
+            border: 1px solid var(--glass-border);
+            background: rgba(0, 0, 0, 0.4);
+            color: var(--text-primary);
+            font-size: 14px;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .edit-new-password:focus {
+            border-color: var(--brand-purple);
+        }
+
+        .edit-new-password::placeholder {
+            color: var(--text-secondary);
+        }
+
+        .edit-save-btn {
+            padding: 10px 20px;
+            border-radius: 8px;
+            background: rgba(192, 132, 252, 0.15);
+            border: 1px solid rgba(192, 132, 252, 0.35);
+            color: var(--brand-purple);
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: var(--transition);
+        }
+
+        .edit-save-btn:hover {
+            background: rgba(192, 132, 252, 0.28);
+        }
+
+        .edit-hint {
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-top: -6px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="orb-wrap">
+        <div class="orb"></div>
+    </div>
+
+    <!-- ── AUTH ── -->
+    <div id="auth-overlay">
+        <div class="auth-box">
+            <div class="admin-badge">Admin Portal</div>
+            <h2>Sign in</h2>
+            <input class="auth-input" id="auth-email" type="email" placeholder="Admin email" autocomplete="off" />
+            <input class="auth-input" id="auth-password" type="password" placeholder="Password" />
+            <div id="auth-error"></div>
+            <button class="auth-btn" id="auth-submit">Access Dashboard</button>
+            <a href="/static/index.html" id="back-to-login"
+                style="font-size:13px;color:var(--text-secondary);text-decoration:none;margin-top:4px;transition:color 0.2s;"
+                onmouseover="this.style.color='var(--brand-lime)'"
+                onmouseout="this.style.color='var(--text-secondary)'">
+                ← Back to Login
+            </a>
+        </div>
+    </div>
+
+    <!-- ── APP ── -->
+    <div id="app">
+        <div class="layout">
+
+            <!-- Sidebar -->
+            <aside class="sidebar">
+                <div class="sidebar-brand">
+                    <div class="brand-pill">RAG</div>
+                    <div class="brand-sub">Admin</div>
+                </div>
+
+                <button class="nav-item active" data-page="users">
+                    <i data-feather="users"></i> User Management
+                </button>
+                <button class="nav-item" data-page="usage">
+                    <i data-feather="bar-chart-2"></i> Usage Analytics
+                </button>
+
+                <div class="sidebar-footer">
+                    <div class="admin-user-row">
+                        <span class="admin-user-email" id="sidebar-email">—</span>
+                        <button class="logout-btn" id="logout-btn" title="Logout">
+                            <i data-feather="log-out"></i>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- Main -->
+            <main class="main">
+
+                <!-- ══ PAGE: USERS ══ -->
+                <div class="page active" id="page-users">
+                    <div class="page-header">
+                        <div>
+                            <div class="page-title">User Management</div>
+                            <div class="page-sub">View, block, and unblock accounts</div>
+                        </div>
+                        <button class="refresh-btn" id="users-refresh">
+                            <i data-feather="refresh-cw"></i> Refresh
+                        </button>
+                    </div>
+                    <div class="page-body">
+                        <!-- Stats -->
+                        <div class="stats-row" id="user-stats-row">
+                            <div class="stat-card">
+                                <div class="stat-label">Total Users</div>
+                                <div class="stat-value lime" id="s-total">—</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-label">Active</div>
+                                <div class="stat-value purple" id="s-active">—</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-label">Blocked</div>
+                                <div class="stat-value red" id="s-blocked">—</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-label">Parents</div>
+                                <div class="stat-value pink" id="s-parents">—</div>
+                            </div>
+                        </div>
+
+                        <!-- Toolbar -->
+                        <div class="toolbar">
+                            <div class="search-wrap">
+                                <i data-feather="search"></i>
+                                <input class="search-input" id="users-search" placeholder="Search by email…" />
+                            </div>
+                            <button class="filter-btn" id="filter-all" data-filter="all">All</button>
+                            <button class="filter-btn" id="filter-active" data-filter="active">Active</button>
+                            <button class="filter-btn" id="filter-blocked" data-filter="blocked">Blocked</button>
+                        </div>
+
+                        <!-- Table -->
+                        <div class="table-wrap">
+                            <table id="users-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>Email</th>
+                                        <th>Role</th>
+                                        <th>Status</th>
+                                        <th>Joined</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="users-tbody">
+                                    <tr>
+                                        <td colspan="6">
+                                            <div class="empty-state">Loading…</div>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ══ PAGE: USAGE ══ -->
+                <div class="page" id="page-usage">
+                    <div class="page-header">
+                        <div>
+                            <div class="page-title">Usage Analytics</div>
+                            <div class="page-sub">Token consumption per user</div>
+                        </div>
+                        <div style="display:flex;gap:10px;align-items:center;">
+                            <div class="days-tabs" id="days-tabs">
+                                <button class="days-tab" data-days="7">7d</button>
+                                <button class="days-tab active" data-days="30">30d</button>
+                                <button class="days-tab" data-days="90">90d</button>
+                            </div>
+                            <button class="refresh-btn" id="usage-refresh">
+                                <i data-feather="refresh-cw"></i> Refresh
+                            </button>
+                        </div>
+                    </div>
+                    <div class="page-body">
+                        <!-- Usage stats row -->
+                        <div class="stats-row" id="usage-stats-row" style="grid-template-columns:repeat(3,1fr);">
+                            <div class="stat-card">
+                                <div class="stat-label">Total Queries</div>
+                                <div class="stat-value lime" id="u-queries">—</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-label">Prompt Tokens</div>
+                                <div class="stat-value purple" id="u-prompt">—</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-label">Completion Tokens</div>
+                                <div class="stat-value pink" id="u-completion">—</div>
+                            </div>
+                        </div>
+
+                        <!-- Table -->
+                        <div class="table-wrap">
+                            <table id="usage-table">
+                                <thead>
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Email</th>
+                                        <th>Status</th>
+                                        <th>Queries</th>
+                                        <th>Prompt Tokens</th>
+                                        <th>Completion Tokens</th>
+                                        <th>Total Tokens</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="usage-tbody">
+                                    <tr>
+                                        <td colspan="7">
+                                            <div class="empty-state">Loading…</div>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+            </main>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast"></div>
+
+    <!-- Edit modal -->
+    <div id="edit-modal">
+        <div class="edit-box">
+            <h3>Edit User</h3>
+            <p id="edit-email-label" style="font-size:13px;color:var(--text-secondary);margin-top:-6px;"></p>
+
+            <div>
+                <div class="edit-label">Role</div>
+                <select class="edit-select" id="edit-role">
+                    <option value="parent">Parent</option>
+                    <option value="child">Child</option>
+                </select>
+            </div>
+
+            <div>
+                <div class="edit-label">New Password <span
+                        style="font-weight:400;text-transform:none;letter-spacing:0;">(leave blank to keep
+                        current)</span></div>
+                <input class="edit-new-password" id="edit-password" type="password" placeholder="Enter new password…"
+                    autocomplete="new-password" />
+            </div>
+
+            <div id="edit-error" style="color:var(--brand-pink);font-size:13px;min-height:16px;"></div>
+
+            <div class="confirm-btns">
+                <button class="confirm-cancel" id="edit-cancel">Cancel</button>
+                <button class="edit-save-btn" id="edit-save">Save Changes</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Confirm modal -->
+    <div id="confirm-modal">
+        <div class="confirm-box">
+            <h3 id="confirm-title">Confirm action</h3>
+            <p id="confirm-body">Are you sure?</p>
+            <div class="confirm-btns">
+                <button class="confirm-cancel" id="confirm-cancel">Cancel</button>
+                <button class="confirm-ok" id="confirm-ok">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ════════════════════════════════════════════════════════════════
+        //  CONFIG
+        //  Change API_BASE to point at your FastAPI server if it runs on
+        //  a different host/port. Everything else is self-contained.
+        // ════════════════════════════════════════════════════════════════
+        const API_BASE = '';
+
+        // ── State ──────────────────────────────────────────────────────
+        let TOKEN = localStorage.getItem('admin_token') || '';
+        let allUsers = [];
+        let usageData = [];
+        let currentDays = 30;
+        let userFilter = 'all';
+        let searchQuery = '';
+
+        // ── Helpers ────────────────────────────────────────────────────
+        const $ = id => document.getElementById(id);
+
+        function fmt(n) {
+            if (n === null || n === undefined || n === '—') return '—';
+            return Number(n).toLocaleString();
+        }
+
+        function fmtDate(s) {
+            if (!s) return '—';
+            return new Date(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        }
+
+        // ── Toast ──────────────────────────────────────────────────────
+        let _toastTimer;
+        function toast(msg, type = 'success') {
+            const t = $('toast');
+            t.textContent = msg;
+            t.className = `show ${type}`;
+            clearTimeout(_toastTimer);
+            _toastTimer = setTimeout(() => { t.className = ''; }, 2800);
+        }
+
+        // ── Confirm modal ──────────────────────────────────────────────
+        function confirm(title, body, okLabel, okClass) {
+            return new Promise(resolve => {
+                $('confirm-title').textContent = title;
+                $('confirm-body').textContent = body;
+                const ok = $('confirm-ok');
+                ok.textContent = okLabel;
+                ok.className = `confirm-ok ${okClass || ''}`;
+                $('confirm-modal').classList.add('open');
+                const cleanup = () => $('confirm-modal').classList.remove('open');
+                ok.onclick = () => { cleanup(); resolve(true); };
+                $('confirm-cancel').onclick = () => { cleanup(); resolve(false); };
+            });
+        }
+
+        // ── API ────────────────────────────────────────────────────────
+        async function api(method, path, body) {
+            const res = await fetch(API_BASE + path, {
+                method,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${TOKEN}`,
+                },
+                body: body ? JSON.stringify(body) : undefined,
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw { status: res.status, detail: err.detail || res.statusText };
+            }
+            return res.json();
+        }
+
+        // ── Auth ───────────────────────────────────────────────────────
+        async function tryAutoLogin() {
+            if (!TOKEN) return;
+            try {
+                // Verify token is still valid and belongs to an admin
+                const data = await api('GET', '/api/admin/users');
+                showApp();
+            } catch {
+                TOKEN = '';
+                localStorage.removeItem('admin_token');
+            }
+        }
+
+        $('auth-submit').onclick = async () => {
+            const email = $('auth-email').value.trim();
+            const password = $('auth-password').value;
+            $('auth-error').textContent = '';
+            if (!email || !password) { $('auth-error').textContent = 'Email and password required.'; return; }
+
+            $('auth-submit').textContent = 'Signing in…';
+            $('auth-submit').disabled = true;
+
+            try {
+                const data = await fetch(API_BASE + '/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password }),
+                }).then(r => r.json());
+
+                if (!data.access_token) throw new Error(data.detail || 'Login failed.');
+                if (data.role !== 'admin') throw new Error('This portal is for admin accounts only.');
+
+                TOKEN = data.access_token;
+                localStorage.setItem('admin_token', TOKEN);
+                showApp();
+            } catch (e) {
+                $('auth-error').textContent = e.message || 'Login failed.';
+            } finally {
+                $('auth-submit').textContent = 'Access Dashboard';
+                $('auth-submit').disabled = false;
+            }
+        };
+
+        $('auth-email').addEventListener('keydown', e => { if (e.key === 'Enter') $('auth-password').focus(); });
+        $('auth-password').addEventListener('keydown', e => { if (e.key === 'Enter') $('auth-submit').click(); });
+
+        function showApp() {
+            $('auth-overlay').style.display = 'none';
+            $('app').style.display = 'block';
+            // Parse email from token (JWT payload)
+            try {
+                const payload = JSON.parse(atob(TOKEN.split('.')[1]));
+                $('sidebar-email').textContent = payload.sub || 'Admin';
+            } catch { }
+            feather.replace({ 'stroke-width': 1.5 });
+            loadUsers();
+            loadUsage();
+        }
+
+        $('logout-btn').onclick = () => {
+            TOKEN = '';
+            localStorage.removeItem('admin_token');
+            location.reload();
+        };
+
+        // ── Navigation ─────────────────────────────────────────────────
+        document.querySelectorAll('.nav-item[data-page]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+                document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+                btn.classList.add('active');
+                $(`page-${btn.dataset.page}`).classList.add('active');
+                feather.replace({ 'stroke-width': 1.5 });
+            });
+        });
+
+        // ════════════════════════════════════════════════════════════════
+        //  USERS PAGE
+        // ════════════════════════════════════════════════════════════════
+        async function loadUsers() {
+            const btn = $('users-refresh');
+            btn.classList.add('spinning');
+            try {
+                const data = await api('GET', '/api/admin/users');
+                allUsers = data.users || [];
+                renderUserStats();
+                renderUserTable();
+            } catch (e) {
+                toast(e.detail || 'Failed to load users.', 'error');
+            } finally {
+                btn.classList.remove('spinning');
+                feather.replace({ 'stroke-width': 1.5 });
+            }
+        }
+
+        function renderUserStats() {
+            const total = allUsers.length;
+            const active = allUsers.filter(u => u.is_active).length;
+            const blocked = total - active;
+            const parents = allUsers.filter(u => u.role === 'parent').length;
+            $('s-total').textContent = total;
+            $('s-active').textContent = active;
+            $('s-blocked').textContent = blocked;
+            $('s-parents').textContent = parents;
+        }
+
+        function renderUserTable() {
+            const q = searchQuery.toLowerCase();
+            const rows = allUsers.filter(u => {
+                const matchFilter = userFilter === 'all'
+                    ? true
+                    : userFilter === 'active' ? u.is_active
+                        : userFilter === 'blocked' ? !u.is_active
+                            : true;
+                const matchSearch = !q || u.email.toLowerCase().includes(q);
+                return matchFilter && matchSearch;
+            });
+
+            const tbody = $('users-tbody');
+            if (!rows.length) {
+                tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">
+      <svg data-feather="inbox"></svg>No users match your filter.
+    </div></td></tr>`;
+                feather.replace({ 'stroke-width': 1.5 });
+                return;
+            }
+
+            tbody.innerHTML = rows.map((u, index) => {
+                const statusBadge = u.is_active
+                    ? `<span class="badge active"><span class="badge-dot"></span>Active</span>`
+                    : `<span class="badge blocked"><span class="badge-dot"></span>Blocked</span>`;
+                const roleBadge = u.role === 'parent'
+                    ? `<span class="badge parent">Parent</span>`
+                    : `<span class="badge child">Child</span>`;
+                const blockBtn = u.is_active
+                    ? `<button class="tbl-btn block" onclick="blockUser(${u.id}, '${esc(u.email)}')">
+           <i data-feather="slash"></i> Block
+         </button>`
+                    : `<button class="tbl-btn unblock" onclick="unblockUser(${u.id}, '${esc(u.email)}')">
+           <i data-feather="check-circle"></i> Unblock
+         </button>`;
+                return `<tr>
+      <td style="color:var(--text-secondary);font-size:13px;">${index + 1}</td>
+      <td>${esc(u.email)}</td>
+      <td>${roleBadge}</td>
+      <td>${statusBadge}</td>
+      <td style="color:var(--text-secondary);font-size:13px;">${fmtDate(u.created_at)}</td>
+      <td style="display:flex;gap:6px;align-items:center;">
+        <button class="tbl-btn edit" onclick="openEditModal(${u.id}, '${esc(u.email)}', '${esc(u.role)}')">
+          <i data-feather="edit-2"></i> Edit
+        </button>
+        ${blockBtn}
+      </td>
+    </tr>`;
+            }).join('');
+            feather.replace({ 'stroke-width': 1.5 });
+        }
+
+        function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+        async function blockUser(id, email) {
+            const ok = await confirm(
+                'Block user?',
+                `${email} will immediately lose access to all endpoints.`,
+                'Block', ''
+            );
+            if (!ok) return;
+            try {
+                await api('PATCH', `/api/admin/users/${id}/block`);
+                toast(`${email} blocked.`);
+                loadUsers();
+            } catch (e) { toast(e.detail || 'Failed.', 'error'); }
+        }
+
+        async function unblockUser(id, email) {
+            const ok = await confirm(
+                'Unblock user?',
+                `${email} will regain full access.`,
+                'Unblock', 'unblock-ok'
+            );
+            if (!ok) return;
+            try {
+                await api('PATCH', `/api/admin/users/${id}/unblock`);
+                toast(`${email} unblocked.`, 'success');
+                loadUsers();
+            } catch (e) { toast(e.detail || 'Failed.', 'error'); }
+        }
+
+        // ── Edit modal ─────────────────────────────────────────────────────────
+        let _editUserId = null;
+
+        function openEditModal(id, email, role) {
+            _editUserId = id;
+            $('edit-email-label').textContent = email;
+            $('edit-role').value = role;
+            $('edit-password').value = '';
+            $('edit-error').textContent = '';
+            $('edit-modal').classList.add('open');
+        }
+
+        $('edit-cancel').onclick = () => {
+            $('edit-modal').classList.remove('open');
+            _editUserId = null;
+        };
+
+        $('edit-save').onclick = async () => {
+            if (!_editUserId) return;
+            const role = $('edit-role').value;
+            const password = $('edit-password').value.trim();
+            $('edit-error').textContent = '';
+            $('edit-save').disabled = true;
+            $('edit-save').textContent = 'Saving…';
+            try {
+                const body = { role };
+                if (password) body.new_password = password;
+                await api('PATCH', `/api/admin/users/${_editUserId}`, body);
+                toast('User updated successfully.');
+                $('edit-modal').classList.remove('open');
+                _editUserId = null;
+                loadUsers();
+            } catch (e) {
+                $('edit-error').textContent = e.detail || 'Failed to update user.';
+            } finally {
+                $('edit-save').disabled = false;
+                $('edit-save').textContent = 'Save Changes';
+            }
+        };
+
+        // Filter buttons
+        document.querySelectorAll('.filter-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                userFilter = btn.dataset.filter;
+                renderUserTable();
+            });
+        });
+        // Default active state
+        $('filter-all').classList.add('active');
+
+        // Search
+        $('users-search').addEventListener('input', e => {
+            searchQuery = e.target.value;
+            renderUserTable();
+        });
+
+        $('users-refresh').addEventListener('click', loadUsers);
+
+        // ════════════════════════════════════════════════════════════════
+        //  USAGE PAGE
+        // ════════════════════════════════════════════════════════════════
+        async function loadUsage() {
+            const btn = $('usage-refresh');
+            btn.classList.add('spinning');
+            try {
+                const data = await api('GET', `/api/admin/usage?days=${currentDays}`);
+                usageData = data.stats || [];
+                renderUsageStats();
+                renderUsageTable();
+            } catch (e) {
+                toast(e.detail || 'Failed to load usage.', 'error');
+            } finally {
+                btn.classList.remove('spinning');
+                feather.replace({ 'stroke-width': 1.5 });
+            }
+        }
+
+        function renderUsageStats() {
+            const totQueries = usageData.reduce((a, r) => a + (r.query_count || 0), 0);
+            const totPrompt = usageData.reduce((a, r) => a + (r.total_prompt || 0), 0);
+            const totCompletion = usageData.reduce((a, r) => a + (r.total_completion || 0), 0);
+            $('u-queries').textContent = fmt(totQueries);
+            $('u-prompt').textContent = fmt(totPrompt);
+            $('u-completion').textContent = fmt(totCompletion);
+        }
+
+        function renderUsageTable() {
+            const tbody = $('usage-tbody');
+            if (!usageData.length) {
+                tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">
+      <svg data-feather="bar-chart-2"></svg>No usage data for this period.
+    </div></td></tr>`;
+                feather.replace({ 'stroke-width': 1.5 });
+                return;
+            }
+
+            const maxTokens = Math.max(...usageData.map(r => r.total_tokens || 0), 1);
+
+            tbody.innerHTML = usageData.map((r, i) => {
+                const pct = Math.round((r.total_tokens / maxTokens) * 100);
+                const statusBadge = r.is_active
+                    ? `<span class="badge active"><span class="badge-dot"></span>Active</span>`
+                    : `<span class="badge blocked"><span class="badge-dot"></span>Blocked</span>`;
+                return `<tr>
+      <td style="color:var(--text-secondary);font-size:13px;">${i + 1}</td>
+      <td>${esc(r.email)}</td>
+      <td>${statusBadge}</td>
+      <td style="font-weight:500;">${fmt(r.query_count)}</td>
+      <td style="color:var(--brand-purple);">${fmt(r.total_prompt)}</td>
+      <td style="color:var(--brand-pink);">${fmt(r.total_completion)}</td>
+      <td>
+        <div class="token-bar-wrap">
+          <div class="token-bar">
+            <div class="token-bar-fill" style="width:${pct}%"></div>
+          </div>
+          <span class="token-val">${fmt(r.total_tokens)}</span>
+        </div>
+      </td>
+    </tr>`;
+            }).join('');
+            feather.replace({ 'stroke-width': 1.5 });
+        }
+
+        // Days tabs
+        document.querySelectorAll('.days-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                document.querySelectorAll('.days-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                currentDays = Number(tab.dataset.days);
+                loadUsage();
+            });
+        });
+
+        $('usage-refresh').addEventListener('click', loadUsage);
+
+        // ── Boot ──────────────────────────────────────────────────────
+        feather.replace({ 'stroke-width': 1.5 });
+        tryAutoLogin();
+    </script>
+</body>
+
+</html>

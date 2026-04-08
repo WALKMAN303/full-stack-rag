@@ -25,6 +25,7 @@ class Message:
     elapsed_sec: float = 0.0
     timestamp:   str  = field(default_factory=lambda: datetime.now().isoformat())
     agent_trail: dict = field(default_factory=dict)
+    mode: str        = "standard"   # "standard" | "agent"
 
 
 @dataclass
@@ -128,6 +129,7 @@ class ThreadManager:
                 "token_usage": m.token_usage,
                 "elapsed_sec": m.elapsed_sec,
                 "timestamp":   m.timestamp,
+                "mode":        m.mode if hasattr(m, "mode") else "standard",
                 "agent_trail": m.agent_trail if hasattr(m, "agent_trail") else None,
             }
             for m in thread.messages
