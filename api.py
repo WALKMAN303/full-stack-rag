@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, Security
+from fastapi import FastAPI, HTTPException, UploadFile, File, Depends, Security, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -104,6 +104,24 @@ def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(securit
     return user
 
 
+def _enforce_token_limit(user: dict):
+    """
+    Raise HTTP 429 if the user has a daily token limit and has exhausted it.
+    Called at the start of every chat endpoint before any LLM work begins.
+    """
+    if not rag or not rag.db or not rag.db.rbac:
+        return
+    if not user.get("id"):
+        return
+    allowed, used, limit = rag.db.rbac.check_token_limit(user)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Daily token limit reached ({used:,} / {limit:,} tokens used). "
+                   f"Your quota resets in 24 hours.",
+        )
+
+
 def require_parent(user: dict = Depends(get_current_user)) -> dict:
     """Dependency that rejects non-parent users."""
     if user["role"] != "parent":
@@ -197,6 +215,8 @@ def chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_user))
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
+    _enforce_token_limit(user)
+
     uid    = user["email"]
     thread = threads.get_thread(uid, request.thread_id)
     if not thread:
@@ -262,6 +282,8 @@ def agent_chat_endpoint(request: QueryRequest, user: dict = Depends(get_current_
         raise HTTPException(status_code=500, detail="Agent pipeline not initialized.")
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
+
+    _enforce_token_limit(user)
 
     uid    = user["email"]
     thread = threads.get_thread(uid, request.thread_id)
@@ -330,6 +352,8 @@ def chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_current
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
+    _enforce_token_limit(user)
+
     uid    = user["email"]
     thread = threads.get_thread(uid, request.thread_id)
     if not thread:
@@ -396,6 +420,8 @@ def agent_chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_c
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
+    _enforce_token_limit(user)
+
     uid    = user["email"]
     thread = threads.get_thread(uid, request.thread_id)
     if not thread:
@@ -448,6 +474,7 @@ def agent_chat_stream_endpoint(request: QueryRequest, user: dict = Depends(get_c
                 if len(thread.messages) == 2:
                     thread.title = question[:40] + ("..." if len(question) > 40 else "")
                 meta["thread_id"] = request.thread_id
+                meta["mode"] = "agent"   # BUG FIX: was missing; standard stream had it, agent stream did not
                 yield json.dumps(meta) + "\n"
         except Exception as e:
             yield json.dumps({"type": "error", "detail": str(e)}) + "\n"
@@ -740,6 +767,242 @@ def revoke_document(
     return {"message": f"Revoked '{document_ref}' from child {child_id}."}
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# WEBSOCKET CHAT ENDPOINTS
+#
+# WebSockets vs HTTP Streaming (NDJSON):
+#
+#   HTTP Streaming (/api/chat/stream, /api/chat/agent/stream):
+#     - One-directional: client POSTs once, server streams NDJSON lines back.
+#     - Simple but no multiplexing: each message opens a new HTTP connection.
+#     - Auth via Bearer token in HTTP headers.
+#     - Can't send a follow-up/cancel mid-stream without aborting the connection.
+#
+#   WebSocket (/ws/chat, /ws/chat/agent):
+#     - Full-duplex persistent connection: one handshake, many messages.
+#     - Client sends JSON {"question": "...", "thread_id": "..."}; server streams
+#       the same NDJSON event objects (type: token / agent1_result / metadata / error).
+#     - Auth via ?token=<JWT> query param (headers unavailable in browser WS API).
+#     - Connection stays open across turns — lower latency per turn, no re-auth.
+#     - Frontend can send follow-up questions or a {"type":"cancel"} control message
+#       without a new HTTP connection.
+#     - Better suited for real-time, multi-turn interactions.
+#
+# Both sets of endpoints share identical business logic — they call the same
+# rag/agent pipeline methods and perform the same usage logging.
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _decode_ws_token(token: str) -> dict:
+    """Decode JWT from WebSocket query param. Returns user dict or raises."""
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        email = payload.get("sub")
+        if not email:
+            raise ValueError("Invalid token payload")
+    except jwt.PyJWTError as exc:
+        raise ValueError(f"Invalid or expired token: {exc}")
+
+    if not rag or not rag.db:
+        raise ValueError("Database not ready")
+
+    user = rag.db.rbac.get_user_by_email(email)
+    if not user:
+        raise ValueError("User not found")
+    if not user.get("is_active", True):
+        raise ValueError("Account is blocked")
+    return user
+
+
+@app.websocket("/ws/chat")
+async def ws_chat(websocket: WebSocket, token: str = ""):
+    """
+    WebSocket endpoint — standard RAG streaming.
+
+    Handshake: ws://host/ws/chat?token=<JWT>
+    Client sends: {"question": "...", "thread_id": "..."}
+    Server sends: same NDJSON event objects as /api/chat/stream
+                  (type: token | metadata | error)
+    """
+    try:
+        user = _decode_ws_token(token)
+    except ValueError as e:
+        await websocket.close(code=4001, reason=str(e))
+        return
+
+    await websocket.accept()
+    uid = user["email"]
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                req = json.loads(raw)
+            except json.JSONDecodeError:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Invalid JSON"}))
+                continue
+
+            # Allow graceful client-initiated close
+            if req.get("type") == "close":
+                break
+
+            question  = (req.get("question") or "").strip()
+            thread_id = req.get("thread_id", "")
+
+            if not question:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Question cannot be empty"}))
+                continue
+
+            if rag is None:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "RAG system not initialized"}))
+                continue
+
+            thread = threads.get_thread(uid, thread_id)
+            if not thread:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Thread not found"}))
+                continue
+
+            chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
+
+            try:
+                meta = None
+                for line in rag.query_stream(question, user_id=uid, memory=thread.memory,
+                                             chroma_filter=chroma_filter):
+                    data = json.loads(line)
+                    if data["type"] == "metadata":
+                        meta = data
+                    else:
+                        await websocket.send_text(line)
+
+                if meta:
+                    u = meta["token_usage"]
+                    record = rag.tracker.record(
+                        prompt_tokens=u["prompt_tokens"],
+                        completion_tokens=u["completion_tokens"],
+                    )
+                    rag.db.log_query(
+                        session_id=rag.session_id, query_id=record.query_id,
+                        question=meta["question"], answer=meta["answer"],
+                        prompt_tokens=u["prompt_tokens"], completion_tokens=u["completion_tokens"],
+                        elapsed_sec=meta["elapsed_sec"], retrieval_hit=meta["retrieval_hit"],
+                        sources=meta["sources"],
+                    )
+                    if rag.db.rbac and user.get("id"):
+                        rag.db.rbac.log_usage(user_id=user["id"],
+                                              tokens_prompt=u["prompt_tokens"],
+                                              tokens_completion=u["completion_tokens"])
+                    thread.add_message("user", question)
+                    thread.add_message("assistant", meta["answer"],
+                                       sources=meta["sources"], token_usage=u,
+                                       elapsed_sec=meta["elapsed_sec"])
+                    if len(thread.messages) == 2:
+                        thread.title = question[:40] + ("..." if len(question) > 40 else "")
+                    meta["thread_id"] = thread_id
+                    meta["mode"] = "standard"
+                    await websocket.send_text(json.dumps(meta))
+
+            except Exception as e:
+                await websocket.send_text(json.dumps({"type": "error", "detail": str(e)}))
+
+    except WebSocketDisconnect:
+        pass  # Client closed normally
+
+
+@app.websocket("/ws/chat/agent")
+async def ws_chat_agent(websocket: WebSocket, token: str = ""):
+    """
+    WebSocket endpoint — two-agent RAG streaming.
+
+    Handshake: ws://host/ws/chat/agent?token=<JWT>
+    Client sends: {"question": "...", "thread_id": "..."}
+    Server sends: same NDJSON event objects as /api/chat/agent/stream
+                  (type: token | agent1_result | agent2_meta | metadata | error)
+    """
+    try:
+        user = _decode_ws_token(token)
+    except ValueError as e:
+        await websocket.close(code=4001, reason=str(e))
+        return
+
+    await websocket.accept()
+    uid = user["email"]
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                req = json.loads(raw)
+            except json.JSONDecodeError:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Invalid JSON"}))
+                continue
+
+            if req.get("type") == "close":
+                break
+
+            question  = (req.get("question") or "").strip()
+            thread_id = req.get("thread_id", "")
+
+            if not question:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Question cannot be empty"}))
+                continue
+
+            if agent_runner is None:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Agent pipeline not initialized"}))
+                continue
+
+            thread = threads.get_thread(uid, thread_id)
+            if not thread:
+                await websocket.send_text(json.dumps({"type": "error", "detail": "Thread not found"}))
+                continue
+
+            chroma_filter = rag.db.rbac.get_chroma_filter(user) if rag.db and rag.db.rbac else None
+
+            try:
+                meta = None
+                for line in agent_runner.run_stream(question, user_id=uid, memory=thread.memory,
+                                                    chroma_filter=chroma_filter):
+                    data = json.loads(line)
+                    if data["type"] == "metadata":
+                        meta = data
+                    else:
+                        await websocket.send_text(line)
+
+                if meta:
+                    u = meta["token_usage"]
+                    record = rag.tracker.record(
+                        prompt_tokens=u["prompt_tokens"],
+                        completion_tokens=u["completion_tokens"],
+                    )
+                    rag.db.log_query(
+                        session_id=rag.session_id, query_id=record.query_id,
+                        question=meta["question"], answer=meta["answer"],
+                        prompt_tokens=u["prompt_tokens"], completion_tokens=u["completion_tokens"],
+                        elapsed_sec=meta["elapsed_sec"], retrieval_hit=meta["retrieval_hit"],
+                        sources=meta["sources"],
+                    )
+                    if rag.db.rbac and user.get("id"):
+                        rag.db.rbac.log_usage(user_id=user["id"],
+                                              tokens_prompt=u["prompt_tokens"],
+                                              tokens_completion=u["completion_tokens"])
+                    thread.add_message("user", question)
+                    thread.add_message("assistant", meta["answer"],
+                                       sources=meta["sources"], token_usage=u,
+                                       elapsed_sec=meta["elapsed_sec"])
+                    if thread.messages:
+                        thread.messages[-1].agent_trail = meta.get("agent_trail")
+                        thread.messages[-1].mode = "agent"
+                    if len(thread.messages) == 2:
+                        thread.title = question[:40] + ("..." if len(question) > 40 else "")
+                    meta["thread_id"] = thread_id
+                    meta["mode"] = "agent"
+                    await websocket.send_text(json.dumps(meta))
+
+            except Exception as e:
+                await websocket.send_text(json.dumps({"type": "error", "detail": str(e)}))
+
+    except WebSocketDisconnect:
+        pass  # Client closed normally
+
+
 # ── Static + index ─────────────────────────────────────────────────────────────
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
@@ -838,11 +1101,42 @@ def admin_edit_user(user_id: int, body: AdminEditUserRequest,
     if body.new_password:
         if len(body.new_password) < 6:
             raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
-        password_hash = bcrypt.hashpw(body.new_password.encode(), bcrypt.gensalt()).decode()
+        # BUG FIX: was using raw bcrypt.hashpw, bypassing the SHA-256 pre-hash in hash_password()
+        # This caused login to fail for admin-reset passwords because verify_password() uses the pre-hash
+        password_hash = hash_password(body.new_password)
     ok = rag.db.rbac.admin_edit_user(user_id, role=body.role, password_hash=password_hash)
     if not ok:
         raise HTTPException(status_code=404, detail="User not found or is an admin.")
     return {"message": f"User {user_id} updated."}
+
+
+# ── PATCH /api/admin/users/{user_id}/token-limit ──────────────────────────────
+
+class AdminTokenLimitRequest(BaseModel):
+    token_limit: Optional[int] = None   # None / null = remove cap; int > 0 = daily cap
+
+@app.patch("/api/admin/users/{user_id}/token-limit")
+def admin_set_token_limit(user_id: int, body: AdminTokenLimitRequest,
+                          admin: dict = Depends(require_admin)):
+    """
+    Set or remove a daily token cap for a user.
+
+    Body: {"token_limit": 50000}   → cap at 50 000 tokens per 24 h
+          {"token_limit": null}    → remove cap (unlimited)
+
+    The limit is checked against rolling 24-hour token usage stored in
+    rag_usage_logs. All four chat endpoints enforce it before hitting the LLM.
+    """
+    if not rag or not rag.db or not rag.db.rbac:
+        raise HTTPException(status_code=500, detail="Database not ready.")
+    if body.token_limit is not None and body.token_limit <= 0:
+        raise HTTPException(status_code=400, detail="token_limit must be a positive integer or null.")
+    ok = rag.db.rbac.admin_set_token_limit(user_id, body.token_limit)
+    if not ok:
+        raise HTTPException(status_code=404, detail="User not found or is an admin.")
+    msg = (f"Token limit set to {body.token_limit:,} tokens/day."
+           if body.token_limit else "Token limit removed (unlimited).")
+    return {"message": msg, "user_id": user_id, "token_limit": body.token_limit}
 
 
 # ── GET /api/admin/usage ──────────────────────────────────────────────────────

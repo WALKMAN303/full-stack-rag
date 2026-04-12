@@ -1025,6 +1025,188 @@
             color: var(--text-secondary);
             margin-top: -6px;
         }
+
+        /* ── Token limit button ── */
+        .tbl-btn.limit {
+            background: rgba(251, 191, 36, 0.1);
+            color: #fbbf24;
+            border-color: rgba(251, 191, 36, 0.25);
+        }
+
+        .tbl-btn.limit:hover {
+            background: rgba(251, 191, 36, 0.2);
+        }
+
+        .tbl-btn.limit.active-limit {
+            background: rgba(251, 191, 36, 0.22);
+            border-color: rgba(251, 191, 36, 0.55);
+        }
+
+        /* ── Limit badge shown in usage table ── */
+        .limit-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 20px;
+            background: rgba(251, 191, 36, 0.12);
+            color: #fbbf24;
+            border: 1px solid rgba(251, 191, 36, 0.3);
+            white-space: nowrap;
+        }
+
+        .limit-badge.over-limit {
+            background: rgba(248, 113, 113, 0.15);
+            color: var(--brand-pink);
+            border-color: rgba(248, 113, 113, 0.35);
+        }
+
+        .limit-badge.no-limit {
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            border-color: rgba(255, 255, 255, 0.08);
+        }
+
+        /* ── Token limit modal ── */
+        #limit-modal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.7);
+            backdrop-filter: blur(4px);
+            z-index: 8888;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #limit-modal.open {
+            display: flex;
+        }
+
+        .limit-box {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 28px 32px;
+            width: 380px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+        }
+
+        .limit-box h3 {
+            margin: 0;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: .03em;
+            text-transform: uppercase;
+        }
+
+        .limit-presets {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .preset-btn {
+            padding: 5px 12px;
+            border-radius: 20px;
+            border: 1px solid var(--border);
+            background: var(--surface-2);
+            color: var(--text-secondary);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all .15s;
+        }
+
+        .preset-btn:hover,
+        .preset-btn.active {
+            background: rgba(251, 191, 36, 0.15);
+            color: #fbbf24;
+            border-color: rgba(251, 191, 36, 0.4);
+        }
+
+        .limit-input-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .limit-input {
+            flex: 1;
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            color: var(--text-primary);
+            font-size: 14px;
+            padding: 10px 14px;
+            outline: none;
+            transition: border-color .2s;
+        }
+
+        .limit-input:focus {
+            border-color: #fbbf24;
+        }
+
+        .limit-input::placeholder {
+            color: var(--text-secondary);
+        }
+
+        .limit-unit {
+            font-size: 13px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+        }
+
+        .limit-save-btn {
+            padding: 10px 0;
+            border-radius: 8px;
+            border: none;
+            background: linear-gradient(135deg, rgba(251, 191, 36, 0.9), rgba(251, 191, 36, 0.65));
+            color: #000;
+            font-weight: 700;
+            font-size: 14px;
+            cursor: pointer;
+            transition: opacity .2s;
+        }
+
+        .limit-save-btn:hover {
+            opacity: .85;
+        }
+
+        .limit-save-btn:disabled {
+            opacity: .4;
+            cursor: not-allowed;
+        }
+
+        .limit-remove-btn {
+            padding: 8px 0;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: transparent;
+            color: var(--brand-pink);
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background .2s;
+        }
+
+        .limit-remove-btn:hover {
+            background: rgba(248, 113, 113, 0.1);
+        }
+
+        .limit-current-info {
+            font-size: 12px;
+            color: var(--text-secondary);
+            padding: 8px 12px;
+            background: var(--surface-2);
+            border-radius: 8px;
+            border: 1px solid var(--border);
+        }
     </style>
 </head>
 
@@ -1198,11 +1380,12 @@
                                         <th>Prompt Tokens</th>
                                         <th>Completion Tokens</th>
                                         <th>Total Tokens</th>
+                                        <th>Daily Limit</th>
                                     </tr>
                                 </thead>
                                 <tbody id="usage-tbody">
                                     <tr>
-                                        <td colspan="7">
+                                        <td colspan="8">
                                             <div class="empty-state">Loading…</div>
                                         </td>
                                     </tr>
@@ -1218,6 +1401,42 @@
 
     <!-- Toast -->
     <div id="toast"></div>
+
+    <!-- Token Limit modal -->
+    <div id="limit-modal">
+        <div class="limit-box">
+            <h3>Set Token Limit</h3>
+            <p id="limit-email-label" style="font-size:13px;color:var(--text-secondary);margin-top:-6px;"></p>
+
+            <div id="limit-current-info" class="limit-current-info">Loading current usage…</div>
+
+            <div>
+                <div class="edit-label">Quick presets</div>
+                <div class="limit-presets">
+                    <button class="preset-btn" data-val="10000">10 K</button>
+                    <button class="preset-btn" data-val="25000">25 K</button>
+                    <button class="preset-btn" data-val="50000">50 K</button>
+                    <button class="preset-btn" data-val="100000">100 K</button>
+                    <button class="preset-btn" data-val="250000">250 K</button>
+                </div>
+            </div>
+
+            <div>
+                <div class="edit-label">Custom limit</div>
+                <div class="limit-input-row">
+                    <input class="limit-input" id="limit-value" type="number" min="1" step="1000"
+                        placeholder="e.g. 75000" />
+                    <span class="limit-unit">tokens / 24 h</span>
+                </div>
+            </div>
+
+            <div id="limit-error" style="color:var(--brand-pink);font-size:13px;min-height:16px;"></div>
+
+            <button class="limit-save-btn" id="limit-save">Set Limit</button>
+            <button class="limit-remove-btn" id="limit-remove">Remove limit (unlimited)</button>
+            <button class="confirm-cancel" id="limit-cancel" style="text-align:center;">Cancel</button>
+        </div>
+    </div>
 
     <!-- Edit modal -->
     <div id="edit-modal">
@@ -1474,16 +1693,22 @@
                     : `<button class="tbl-btn unblock" onclick="unblockUser(${u.id}, '${esc(u.email)}')">
            <i data-feather="check-circle"></i> Unblock
          </button>`;
+                const hasLimit = u.token_limit && u.token_limit > 0;
+                const limitBtn = `<button class="tbl-btn limit${hasLimit ? ' active-limit' : ''}"
+           onclick="openLimitModal(${u.id}, '${esc(u.email)}', ${u.token_limit || 0})" title="${hasLimit ? 'Limit: ' + u.token_limit.toLocaleString() + ' tokens/day' : 'No limit set'}">
+           <i data-feather="zap"></i> ${hasLimit ? fmt(u.token_limit) : 'Limit'}
+         </button>`;
                 return `<tr>
       <td style="color:var(--text-secondary);font-size:13px;">${index + 1}</td>
       <td>${esc(u.email)}</td>
       <td>${roleBadge}</td>
       <td>${statusBadge}</td>
       <td style="color:var(--text-secondary);font-size:13px;">${fmtDate(u.created_at)}</td>
-      <td style="display:flex;gap:6px;align-items:center;">
+      <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="tbl-btn edit" onclick="openEditModal(${u.id}, '${esc(u.email)}', '${esc(u.role)}')">
           <i data-feather="edit-2"></i> Edit
         </button>
+        ${limitBtn}
         ${blockBtn}
       </td>
     </tr>`;
@@ -1561,6 +1786,111 @@
             }
         };
 
+        // ── Token Limit modal ──────────────────────────────────────────
+        let _limitUserId = null;
+        let _limitUserEmail = '';
+
+        async function openLimitModal(id, email, currentLimit) {
+            _limitUserId = id;
+            _limitUserEmail = email;
+            $('limit-email-label').textContent = email;
+            $('limit-value').value = currentLimit > 0 ? currentLimit : '';
+            $('limit-error').textContent = '';
+
+            // Clear preset active state, mark matching preset if any
+            document.querySelectorAll('.preset-btn').forEach(b => {
+                b.classList.toggle('active', Number(b.dataset.val) === currentLimit);
+            });
+
+            // Load today's usage for this user from usage stats already in memory
+            const row = usageData.find(r => r.user_id === id);
+            const usedToday = row ? (row.total_tokens || 0) : null;
+            const infoEl = $('limit-current-info');
+            if (currentLimit > 0) {
+                const pct = usedToday !== null ? Math.round((usedToday / currentLimit) * 100) : '?';
+                infoEl.innerHTML = `Current limit: <strong>${fmt(currentLimit)}</strong> tokens/day` +
+                    (usedToday !== null
+                        ? ` &nbsp;·&nbsp; Used today: <strong>${fmt(usedToday)}</strong> (${pct}%)`
+                        : '');
+            } else {
+                infoEl.innerHTML = usedToday !== null
+                    ? `No limit set &nbsp;·&nbsp; Used today: <strong>${fmt(usedToday)}</strong> tokens`
+                    : 'No limit currently set.';
+            }
+
+            $('limit-modal').classList.add('open');
+        }
+
+        // Preset buttons fill the input
+        document.querySelectorAll('.preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                $('limit-value').value = btn.dataset.val;
+                document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+            });
+        });
+
+        // Typing a custom value clears active preset
+        $('limit-value').addEventListener('input', () => {
+            const val = Number($('limit-value').value);
+            document.querySelectorAll('.preset-btn').forEach(b => {
+                b.classList.toggle('active', Number(b.dataset.val) === val);
+            });
+        });
+
+        $('limit-cancel').onclick = () => {
+            $('limit-modal').classList.remove('open');
+            _limitUserId = null;
+        };
+
+        $('limit-save').onclick = async () => {
+            if (!_limitUserId) return;
+            const raw = $('limit-value').value.trim();
+            const val = raw === '' ? null : parseInt(raw, 10);
+            if (raw !== '' && (isNaN(val) || val <= 0)) {
+                $('limit-error').textContent = 'Enter a positive number, or leave blank to remove the limit.';
+                return;
+            }
+            $('limit-error').textContent = '';
+            $('limit-save').disabled = true;
+            $('limit-save').textContent = 'Saving…';
+            try {
+                await api('PATCH', `/api/admin/users/${_limitUserId}/token-limit`, { token_limit: val });
+                toast(val
+                    ? `Limit set to ${fmt(val)} tokens/day for ${_limitUserEmail}.`
+                    : `Token limit removed for ${_limitUserEmail}.`);
+                $('limit-modal').classList.remove('open');
+                _limitUserId = null;
+                loadUsers();   // refresh user table so button label updates
+                if ($('page-usage').classList.contains('active')) loadUsage();
+            } catch (e) {
+                $('limit-error').textContent = e.detail || 'Failed to update limit.';
+            } finally {
+                $('limit-save').disabled = false;
+                $('limit-save').textContent = 'Set Limit';
+            }
+        };
+
+        $('limit-remove').onclick = async () => {
+            if (!_limitUserId) return;
+            $('limit-error').textContent = '';
+            $('limit-remove').disabled = true;
+            $('limit-remove').textContent = 'Removing…';
+            try {
+                await api('PATCH', `/api/admin/users/${_limitUserId}/token-limit`, { token_limit: null });
+                toast(`Token limit removed for ${_limitUserEmail}.`);
+                $('limit-modal').classList.remove('open');
+                _limitUserId = null;
+                loadUsers();
+                if ($('page-usage').classList.contains('active')) loadUsage();
+            } catch (e) {
+                $('limit-error').textContent = e.detail || 'Failed to remove limit.';
+            } finally {
+                $('limit-remove').disabled = false;
+                $('limit-remove').textContent = 'Remove limit (unlimited)';
+            }
+        };
+
         // Filter buttons
         document.querySelectorAll('.filter-btn').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -1612,7 +1942,7 @@
         function renderUsageTable() {
             const tbody = $('usage-tbody');
             if (!usageData.length) {
-                tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">
+                tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">
       <svg data-feather="bar-chart-2"></svg>No usage data for this period.
     </div></td></tr>`;
                 feather.replace({ 'stroke-width': 1.5 });
@@ -1626,6 +1956,17 @@
                 const statusBadge = r.is_active
                     ? `<span class="badge active"><span class="badge-dot"></span>Active</span>`
                     : `<span class="badge blocked"><span class="badge-dot"></span>Blocked</span>`;
+                // Token limit badge: red if over limit, yellow if limited, grey if unlimited
+                let limitBadge;
+                if (r.token_limit && r.token_limit > 0) {
+                    const overLimit = (r.total_tokens || 0) > r.token_limit;
+                    limitBadge = `<span class="limit-badge${overLimit ? ' over-limit' : ''}">
+                        <i data-feather="zap" style="width:10px;height:10px;"></i>
+                        ${fmt(r.token_limit)}/day${overLimit ? ' ⚠' : ''}
+                    </span>`;
+                } else {
+                    limitBadge = `<span class="limit-badge no-limit">Unlimited</span>`;
+                }
                 return `<tr>
       <td style="color:var(--text-secondary);font-size:13px;">${i + 1}</td>
       <td>${esc(r.email)}</td>
@@ -1641,6 +1982,7 @@
           <span class="token-val">${fmt(r.total_tokens)}</span>
         </div>
       </td>
+      <td>${limitBadge}</td>
     </tr>`;
             }).join('');
             feather.replace({ 'stroke-width': 1.5 });

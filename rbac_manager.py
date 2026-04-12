@@ -41,6 +41,12 @@ ALTER TABLE rag_users
     ADD COLUMN is_active     TINYINT(1)   NOT NULL DEFAULT 1;
 """
 
+# Adds token_limit column — NULL means unlimited; INT > 0 = daily cap (total tokens)
+_ALTER_USERS_TOKEN_LIMIT = """
+ALTER TABLE rag_users
+    ADD COLUMN token_limit   INT          NULL DEFAULT NULL;
+"""
+
 _ADD_FK = """
 ALTER TABLE rag_users
     ADD CONSTRAINT fk_rbac_parent
@@ -116,6 +122,10 @@ class RBACManager:
                 cur.execute(_ADD_FK)
             except MySQLError:
                 pass  # FK already exists
+            try:
+                cur.execute(_ALTER_USERS_TOKEN_LIMIT)
+            except MySQLError:
+                pass  # column already exists
             cur.execute(_CREATE_PERMISSIONS)
             cur.execute(_CREATE_USAGE_LOGS)
             cur.close()
@@ -222,12 +232,57 @@ class RBACManager:
         with self._connection() as conn:
             cur = conn.cursor(dictionary=True)
             cur.execute(
-                "SELECT id, email, role, is_active, created_at "
+                "SELECT id, email, role, is_active, token_limit, created_at "
                 "FROM rag_users WHERE role != 'admin' ORDER BY created_at DESC"
             )
             rows = cur.fetchall()
             cur.close()
         return rows
+
+    def admin_set_token_limit(self, user_id: int, token_limit) -> bool:
+        """
+        Set or clear a daily token cap for a non-admin user.
+        token_limit=None removes the cap (unlimited).
+        token_limit=int > 0 sets the daily cap.
+        Returns True on success.
+        """
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE rag_users SET token_limit = %s "
+                "WHERE id = %s AND role != 'admin'",
+                (token_limit, user_id),
+            )
+            affected = cur.rowcount
+            cur.close()
+        return affected > 0
+
+    def get_user_tokens_today(self, user_id: int) -> int:
+        """Return total tokens (prompt + completion) used by a user in the last 24 hours."""
+        since = datetime.datetime.now() - datetime.timedelta(hours=24)
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COALESCE(SUM(tokens_prompt + tokens_completion), 0) "
+                "FROM rag_usage_logs WHERE user_id = %s AND timestamp >= %s",
+                (user_id, since),
+            )
+            row = cur.fetchone()
+            cur.close()
+        return int(row[0]) if row else 0
+
+    def check_token_limit(self, user: dict, tokens_needed: int = 1) -> tuple[bool, int, int]:
+        """
+        Check whether the user has remaining daily token quota.
+        Returns (allowed: bool, used_today: int, limit: int).
+        limit=0 means unlimited.
+        """
+        limit = user.get("token_limit") or 0
+        if not limit:
+            return True, 0, 0   # unlimited
+        used = self.get_user_tokens_today(user["id"])
+        allowed = (used + tokens_needed) <= limit
+        return allowed, used, limit
 
     def admin_set_active(self, user_id: int, is_active: bool) -> bool:
         """Block or unblock a non-admin user. Returns True on success."""
@@ -295,6 +350,7 @@ class RBACManager:
                     u.id                        AS user_id,
                     u.email,
                     u.is_active,
+                    u.token_limit,
                     COALESCE(SUM(l.tokens_prompt), 0)       AS total_prompt,
                     COALESCE(SUM(l.tokens_completion), 0)   AS total_completion,
                     COALESCE(SUM(l.tokens_prompt + l.tokens_completion), 0) AS total_tokens,
@@ -303,7 +359,7 @@ class RBACManager:
                 LEFT JOIN rag_usage_logs l
                        ON l.user_id = u.id AND l.timestamp >= %s
                 WHERE u.role != 'admin'
-                GROUP BY u.id, u.email, u.is_active
+                GROUP BY u.id, u.email, u.is_active, u.token_limit
                 ORDER BY total_tokens DESC
                 """,
                 (since,),

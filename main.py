@@ -34,7 +34,7 @@ def main():
         if question.lower().startswith("/add "):
             path = question[5:].strip()
             try:
-                rag.add_document(path)
+                rag.add_document(path, user_id="default_user")
             except Exception as e:
                 print(f"Error: {e}")
             continue
@@ -53,7 +53,7 @@ def main():
             continue
 
         # ── RAG query ─────────────────────────────────────────────────────────
-        result = rag.query(question)
+        result = rag.query(question, user_id="default_user")
         u      = result["token_usage"]
 
         # 1. Record in in-memory tracker

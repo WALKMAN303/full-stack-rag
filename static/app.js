@@ -1,10 +1,59 @@
 /* =============================================================
    app.js — Thread-aware RAG frontend with Agent mode
+   WebSocket transport layer added alongside HTTP streaming.
    ============================================================= */
 
 // ── State ─────────────────────────────────────────────────────
 let activeThreadId = null;
 let activeMode = 'standard';   // 'standard' | 'agent'
+
+// ── WebSocket transport ───────────────────────────────────────
+// useWebSocket = true  → persistent WS connection (lower per-turn latency,
+//                        full-duplex, one handshake for all messages).
+// useWebSocket = false → HTTP streaming fetch per message (simpler, works
+//                        behind proxies that block WS upgrades).
+let useWebSocket = true;
+
+// One socket per mode — reused across turns in the same session.
+const _wsSockets = { standard: null, agent: null };
+
+function _wsEndpoint(mode) {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const path = mode === 'agent' ? '/ws/chat/agent' : '/ws/chat';
+    const token = getToken();
+    return `${proto}://${location.host}${path}?token=${encodeURIComponent(token || '')}`;
+}
+
+/**
+ * Return (or lazily open) the WebSocket for the given mode.
+ * Automatically reconnects if the socket is closed/closing.
+ */
+function _getSocket(mode) {
+    const existing = _wsSockets[mode];
+    if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+        return existing;
+    }
+    const ws = new WebSocket(_wsEndpoint(mode));
+    _wsSockets[mode] = ws;
+    ws.addEventListener('close', (e) => {
+        // 4001 = auth failure — don't reconnect silently, fall back to HTTP
+        if (e.code === 4001) {
+            console.warn('WS auth rejected — falling back to HTTP streaming');
+            useWebSocket = false;
+        }
+        _wsSockets[mode] = null;
+    });
+    ws.addEventListener('error', () => { _wsSockets[mode] = null; });
+    return ws;
+}
+
+/** Close both sockets on logout so the next user gets a fresh auth'd connection. */
+function _closeAllSockets() {
+    for (const mode of ['standard', 'agent']) {
+        const s = _wsSockets[mode];
+        if (s) { s.close(1000, 'logout'); _wsSockets[mode] = null; }
+    }
+}
 
 // ── Helpers ───────────────────────────────────────────────────
 function escapeHtml(s) {
@@ -67,6 +116,7 @@ function resetUIState() {
 }
 
 document.getElementById('logout-btn')?.addEventListener('click', () => {
+    _closeAllSockets();   // close WS connections before clearing the token
     localStorage.removeItem('rag_jwt');
     localStorage.removeItem('rag_email');
     localStorage.removeItem('rag_role');
@@ -406,6 +456,66 @@ function appendMessage(text, isUser = false, tokenData = null, sources = null, a
     chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
+// ── Shared event handler (used by both WS and HTTP paths) ─────
+function _handleStreamEvent(data, { bubbleDiv, msgDiv, agentStatusDivRef, accTextRef, finalMetaRef }) {
+    if (data.type === 'token') {
+        accTextRef.value += data.text;
+        bubbleDiv.innerHTML = escapeHtml(accTextRef.value) + '<span class="stream-cursor"></span>';
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    } else if (data.type === 'agent1_result') {
+        if (agentStatusDivRef.value) {
+            agentStatusDivRef.value.innerHTML = '<i data-feather="cpu"></i> Agent 2 extracting answer…';
+            feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+        }
+
+    } else if (data.type === 'agent2_meta') {
+        if (agentStatusDivRef.value) {
+            agentStatusDivRef.value.remove();
+            agentStatusDivRef.value = null;
+        }
+
+    } else if (data.type === 'metadata') {
+        finalMetaRef.value = data;
+
+    } else if (data.type === 'error') {
+        bubbleDiv.innerHTML = `<span style="color:var(--brand-pink)">Error: ${escapeHtml(data.detail)}</span>`;
+    }
+}
+
+function _finalizeMessage(msgDiv, bubbleDiv, agentStatusDivRef, accTextRef, finalMetaRef) {
+    bubbleDiv.innerHTML = escapeHtml(accTextRef.value);
+    if (agentStatusDivRef.value) { agentStatusDivRef.value.remove(); agentStatusDivRef.value = null; }
+
+    const finalMeta = finalMetaRef.value;
+    if (finalMeta) {
+        const sources = finalMeta.sources || [];
+        const u = finalMeta.token_usage || {};
+        const elapsed = finalMeta.elapsed_sec || 0;
+
+        const pills = sources.length > 0
+            ? sources.map(s => `<div class="source-pill"><i data-feather="file-text"></i> ${escapeHtml(s)}</div>`).join('')
+            : `<div class="source-pill" style="opacity:0.5">No sources retrieved</div>`;
+
+        msgDiv.insertAdjacentHTML('beforeend', `
+            <div class="sources-section">
+                <span style="font-size:12px;color:var(--text-secondary);margin-right:4px;">Sources:</span>
+                ${pills}
+            </div>
+            <div class="message-footer">
+                Tokens: ${u.total_tokens || 0} &nbsp;·&nbsp; ${parseFloat(elapsed).toFixed(1)}s
+            </div>
+        `);
+
+        if (finalMeta.agent_trail && activeMode === 'agent') {
+            msgDiv.insertAdjacentHTML('beforeend', buildAgentTrailHTML(finalMeta.agent_trail));
+        }
+
+        feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    }
+}
+
+// ── handleSend — routes to WS or HTTP streaming ───────────────
 async function handleSend() {
     const text = chatInput.value.trim();
     if (!text || !activeThreadId) return;
@@ -415,7 +525,7 @@ async function handleSend() {
     appendMessage(text, true);
     chatInput.value = '';
 
-    // Create the assistant message bubble immediately (empty, with cursor)
+    // Create the assistant bubble immediately (empty, with cursor)
     const welcome = chatMessages.querySelector('.welcome-msg');
     if (welcome) welcome.remove();
 
@@ -429,113 +539,124 @@ async function handleSend() {
     chatMessages.appendChild(msgDiv);
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
-    // In agent mode: show "Agent 1 thinking..." hint before tokens arrive
-    let agentStatusDiv = null;
+    // In agent mode: show thinking hint before tokens arrive
+    const agentStatusDivRef = { value: null };
     if (activeMode === 'agent') {
-        agentStatusDiv = document.createElement('div');
-        agentStatusDiv.className = 'agent-status-hint';
-        agentStatusDiv.innerHTML = '<i data-feather="cpu"></i> Agent 1 identifying sources…';
-        msgDiv.appendChild(agentStatusDiv);
+        const d = document.createElement('div');
+        d.className = 'agent-status-hint';
+        d.innerHTML = '<i data-feather="cpu"></i> Agent 1 identifying sources…';
+        msgDiv.appendChild(d);
+        agentStatusDivRef.value = d;
         feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
     }
 
-    const endpoint = activeMode === 'agent'
-        ? '/api/chat/agent/stream'
-        : '/api/chat/stream';
-
-    let accText = '';      // accumulated answer text
-    let finalMeta = null;
+    const accTextRef = { value: '' };
+    const finalMetaRef = { value: null };
+    const ctx = { bubbleDiv, msgDiv, agentStatusDivRef, accTextRef, finalMetaRef };
 
     try {
-        const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            body: JSON.stringify({ question: text, thread_id: activeThreadId }),
-        });
+        if (useWebSocket) {
+            // ── WebSocket path ──────────────────────────────────────────────
+            // Advantages over HTTP streaming:
+            //   • Persistent connection — no TCP/TLS handshake per turn.
+            //   • Full-duplex — server can push; client can send anytime.
+            //   • Auth done once at connection open (query-param token).
+            await new Promise((resolve, reject) => {
+                const ws = _getSocket(activeMode);
 
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            bubbleDiv.textContent = `Error: ${err.detail || 'Request failed.'}`;
-            return;
-        }
+                const onOpen = () => {
+                    ws.send(JSON.stringify({ question: text, thread_id: activeThreadId }));
+                };
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
+                // Buffer messages that arrive before we attach the handler
+                const onMessage = (e) => {
+                    let data;
+                    try { data = JSON.parse(e.data); } catch { return; }
 
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
+                    _handleStreamEvent(data, ctx);
 
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop();   // keep incomplete last line
-
-            for (const line of lines) {
-                if (!line.trim()) continue;
-                let data;
-                try { data = JSON.parse(line); } catch { continue; }
-
-                if (data.type === 'token') {
-                    accText += data.text;
-                    // Render with cursor at end
-                    bubbleDiv.innerHTML = escapeHtml(accText) + '<span class="stream-cursor"></span>';
-                    chatMessages.scrollTop = chatMessages.scrollHeight;
-
-                } else if (data.type === 'agent1_result') {
-                    // Agent 1 done — update status hint and inject trail placeholder
-                    if (agentStatusDiv) {
-                        agentStatusDiv.innerHTML = '<i data-feather="cpu"></i> Agent 2 extracting answer…';
-                        feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+                    // metadata = final frame for this turn — detach listener
+                    if (data.type === 'metadata' || data.type === 'error') {
+                        ws.removeEventListener('message', onMessage);
+                        ws.removeEventListener('error', onError);
+                        resolve();
                     }
+                };
 
-                } else if (data.type === 'agent2_meta') {
-                    // Agent 2 metadata arrived (trail will be in final metadata)
-                    if (agentStatusDiv) {
-                        agentStatusDiv.remove();
-                        agentStatusDiv = null;
-                    }
+                const onError = () => {
+                    ws.removeEventListener('message', onMessage);
+                    // Fall back to HTTP streaming for this turn
+                    useWebSocket = false;
+                    reject(new Error('websocket_error'));
+                };
 
-                } else if (data.type === 'metadata') {
-                    finalMeta = data;
+                if (ws.readyState === WebSocket.CONNECTING) {
+                    ws.addEventListener('open', onOpen, { once: true });
+                } else if (ws.readyState === WebSocket.OPEN) {
+                    onOpen();
+                } else {
+                    // Socket closed unexpectedly — recreate next call
+                    _wsSockets[activeMode] = null;
+                    reject(new Error('websocket_closed'));
+                }
 
-                } else if (data.type === 'error') {
-                    bubbleDiv.innerHTML = `<span style="color:var(--brand-pink)">Error: ${escapeHtml(data.detail)}</span>`;
+                ws.addEventListener('message', onMessage);
+                ws.addEventListener('error', onError, { once: true });
+            });
+
+        } else {
+            // ── HTTP streaming path (fallback / default when useWebSocket=false) ─
+            // Simple one-request-per-message fetch with ReadableStream.
+            const endpoint = activeMode === 'agent'
+                ? '/api/chat/agent/stream'
+                : '/api/chat/stream';
+
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+                body: JSON.stringify({ question: text, thread_id: activeThreadId }),
+            });
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                bubbleDiv.textContent = `Error: ${err.detail || 'Request failed.'}`;
+                return;
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+
+                for (const line of lines) {
+                    if (!line.trim()) continue;
+                    let data;
+                    try { data = JSON.parse(line); } catch { continue; }
+                    _handleStreamEvent(data, ctx);
                 }
             }
         }
 
-        // Finalize bubble — remove cursor, add sources + footer
-        bubbleDiv.innerHTML = escapeHtml(accText);
-        if (agentStatusDiv) { agentStatusDiv.remove(); agentStatusDiv = null; }
-
-        if (finalMeta) {
-            const sources = finalMeta.sources || [];
-            const u = finalMeta.token_usage || {};
-            const elapsed = finalMeta.elapsed_sec || 0;
-
-            const pills = sources.length > 0
-                ? sources.map(s => `<div class="source-pill"><i data-feather="file-text"></i> ${escapeHtml(s)}</div>`).join('')
-                : `<div class="source-pill" style="opacity:0.5">No sources retrieved</div>`;
-
-            msgDiv.insertAdjacentHTML('beforeend', `
-                <div class="sources-section">
-                    <span style="font-size:12px;color:var(--text-secondary);margin-right:4px;">Sources:</span>
-                    ${pills}
-                </div>
-                <div class="message-footer">
-                    Tokens: ${u.total_tokens || 0} &nbsp;·&nbsp; ${parseFloat(elapsed).toFixed(1)}s
-                </div>
-            `);
-
-            if (finalMeta.agent_trail && activeMode === 'agent') {
-                msgDiv.insertAdjacentHTML('beforeend', buildAgentTrailHTML(finalMeta.agent_trail));
-            }
-
-            feather.replace({ 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-        }
+        _finalizeMessage(msgDiv, bubbleDiv, agentStatusDivRef, accTextRef, finalMetaRef);
 
     } catch (e) {
+        if (e.message === 'websocket_error' || e.message === 'websocket_closed') {
+            // WS failed — retry this turn over HTTP
+            useWebSocket = false;
+            sendBtn.disabled = false;
+            chatInput.disabled = false;
+            chatInput.value = text;
+            msgDiv.remove();
+            handleSend();
+            return;
+        }
         bubbleDiv.innerHTML = '<span style="color:var(--brand-pink)">Network error. Is the backend running?</span>';
     } finally {
         sendBtn.disabled = false;
