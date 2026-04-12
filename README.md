@@ -109,9 +109,5 @@ python main.py
 | :--- | :--- |
 | **Admin** | View all users, block/unblock accounts, modify token limits, view global usage stats. |
 | **Parent** | Create child accounts, upload documents, share specific docs/tags with children. |
-| **Child** | Chat with documents provided by parent or uploaded by themselves (if allowed). |
+| **Child** | Chat with documents provided by the parent or uploaded by themselves (if allowed). |
 
----
-
-## 📝 License
-This project is for internal use and development. Ensure you comply with the Llama 3.2 license agreement.
