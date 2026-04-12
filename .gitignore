@@ -4,4 +4,5 @@ __pycache__/
 *.pyc
 *.pyo
 venv/
-documents/
+documents/*
+!documents/.gitkeep
