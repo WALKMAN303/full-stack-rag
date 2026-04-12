@@ -36,7 +36,6 @@ An enterprise-grade Retrieval-Augmented Generation (RAG) system featuring multi-
 ## 📂 Project Structure
 
 ```text
-.
 ├── agents/                   # Multi-agent orchestration components
 │   ├── source_locator.py     # Agent 1: Identifies relevant files/chunks
 │   └── detail_extractor.py   # Agent 2: Generates answers with provenance
