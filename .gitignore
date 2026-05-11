@@ -1,8 +1,34 @@
+# Environment & Secrets
 .env
+.env.*
+!.env.example
+
+# Project Data
 chroma_db/
+documents/
+data/
+
+# Python artifacts
 __pycache__/
 *.pyc
 *.pyo
 venv/
-documents/*
-!documents/.gitkeep
+.pytest_cache/
+
+# Node.js
+**/node_modules/
+
+# IDEs & Editors
+.vscode/
+.idea/
+*.swp
+
+# Testing reports (Playwright/Jest)
+test-results/
+playwright-report/
+htmlcov/
+
+# System & Logs
+*.log
+.DS_Store
+Thumbs.db

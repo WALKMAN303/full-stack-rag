@@ -1,0 +1,33 @@
+{
+  "name": "rag-chatbot-jest-tests",
+  "version": "1.0.0",
+  "description": "Jest tests for RAG Chatbot — API + UI (puppeteer)",
+  "scripts": {
+    "test":          "jest --runInBand",
+    "test:api":      "jest --runInBand --testPathPattern='api'",
+    "test:ui":       "jest --runInBand --testPathPattern='ui'",
+    "test:auth":     "jest --runInBand --testPathPattern='01-auth'",
+    "test:chat":     "jest --runInBand --testPathPattern='02-chat'",
+    "test:docs":     "jest --runInBand --testPathPattern='03-documents'",
+    "test:admin":    "jest --runInBand --testPathPattern='04-admin'",
+    "test:smoke":    "jest --runInBand --testPathPattern='05-smoke'",
+    "test:coverage": "jest --runInBand --coverage",
+    "test:verbose":  "jest --runInBand --verbose"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testTimeout": 30000,
+    "testMatch": [
+      "**/src/__tests__/**/*.test.js"
+    ],
+    "globalSetup":    "./src/globalSetup.js",
+    "globalTeardown": "./src/globalTeardown.js",
+    "setupFilesAfterFramework": [],
+    "coverageDirectory": "coverage",
+    "collectCoverageFrom": ["src/**/*.js", "!src/__tests__/**"]
+  },
+  "devDependencies": {
+    "jest":       "^29.7.0",
+    "puppeteer":  "^22.0.0"
+  }
+}
